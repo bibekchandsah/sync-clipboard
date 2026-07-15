@@ -1,0 +1,37 @@
+{
+  "$schema": "https://raw.githubusercontent.com/neutralinojs/neutralinojs/main/schemas/neutralino.config.schema.json",
+  "applicationId": "com.syncclipboard.app",
+  "version": "1.0.0",
+  "defaultMode": "window",
+  "port": 0,
+  "documentRoot": "/resources/",
+  "url": "/",
+  "enableServer": true,
+  "enableNativeAPI": true,
+  "modes": {
+    "window": {
+      "title": "LetsSyncs Clipboard",
+      "width": 900,
+      "height": 700,
+      "minWidth": 800,
+      "minHeight": 600,
+      "borderless": false,
+      "transparent": false,
+      "resizable": true,
+      "alwaysOnTop": false,
+      "icon": "/resources/icons/trayIcon.png",
+      "singleInstance": true,
+      "enableInspector": true,
+      "openInspectorOnStartup": true,
+      "injectClientLibrary": true,
+      "exitProcessOnClose": false
+    }
+  },
+  "cli": {
+    "binaryName": "sync-clipboard",
+    "resourcesPath": "/resources/",
+    "clientLibrary": "/resources/js/neutralino.js",
+    "binaryVersion": "6.8.0",
+    "clientVersion": "6.8.0"
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "name": "sync-clipboard",
+  "version": "1.0.0",
+  "description": "Desktop client for Sync Clipboard app syncing over Firebase Realtime Database",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "package": "electron-packager . --platform=win32 --arch=x64 --out=dist --overwrite",
+    "neu:update": "npx @neutralinojs/neu update",
+    "neu:run": "npx @neutralinojs/neu run",
+    "neu:build": "npx @neutralinojs/neu build"
+  },
+  "dependencies": {
+    "firebase": "^10.8.0"
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "electron-packager": "^17.1.2"
+  }
+}

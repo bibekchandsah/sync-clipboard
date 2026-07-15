@@ -1,0 +1,19 @@
+Get-Process -Name "electron" -ErrorAction SilentlyContinue | Stop-Process -Force; npm start
+
+npm run neu:build
+
+taskkill /f /im "sync-clipboard-win_x64.exe"; taskkill /f /im "neutralino-win_x64.exe";
+
+
+echo "# sync-clipboard" >> README.md
+git init
+git add .
+git commit -m "first commit"
+git branch -M main
+git remote add origin https://github.com/bibekchandsah/sync-clipboard.git
+git push -u origin main
+
+git remote add origin https://github.com/bibekchandsah/sync-clipboard.git
+git branch -M main
+git push -u origin main
+

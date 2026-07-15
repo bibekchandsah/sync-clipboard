@@ -1,0 +1,1342 @@
+// Global App State
+let db = null;
+let auth = null;
+let currentUid = null;
+let deviceId = null;
+let localSettings = { autoSyncText: true, autoSyncImages: true };
+let historyListenerRef = null;
+let profileListenerRef = null;
+let devicesListenerRef = null;
+let devicesCache = {};
+let historyCache = {};
+let startTime = Date.now();
+const MAX_HISTORY_ITEMS = 50;
+let devicesRenderTimer = null;
+
+// Lightweight string hash (djb2) — used to fingerprint base64 images
+// without keeping the full string in memory
+function quickHash(str) {
+  let hash = 5381;
+  for (let i = 0; i < str.length; i++) {
+    hash = ((hash << 5) + hash + str.charCodeAt(i)) >>> 0;
+  }
+  return 'img_' + hash.toString(36);
+}
+
+// Store a lightweight version of an item in historyCache
+// For images: replace the huge base64 text with a short hash
+function cacheItem(key, item) {
+  if (item.text && item.text.startsWith('base64_image:')) {
+    historyCache[key] = {
+      deviceId: item.deviceId,
+      pinned: item.pinned,
+      timestamp: item.timestamp,
+      isImage: true,
+      imgHash: quickHash(item.text)
+    };
+  } else {
+    historyCache[key] = {
+      deviceId: item.deviceId,
+      pinned: item.pinned,
+      timestamp: item.timestamp,
+      text: item.text
+    };
+  }
+}
+
+// DOM elements
+const screens = {
+  firebase: document.getElementById('screen-firebase'),
+  auth: document.getElementById('screen-auth'),
+  dashboard: document.getElementById('screen-dashboard')
+};
+
+const tabs = {
+  sync: document.getElementById('tab-sync'),
+  profile: document.getElementById('tab-profile'),
+  devices: document.getElementById('tab-devices'),
+  settings: document.getElementById('tab-settings')
+};
+
+// Toast notification helper
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toast-container');
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${type}`;
+  toast.innerHTML = `
+    <span class="toast-message">${message}</span>
+    <button class="toast-close">✕</button>
+  `;
+  container.appendChild(toast);
+  
+  const closeBtn = toast.querySelector('.toast-close');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => toast.remove());
+  }
+
+  setTimeout(() => {
+    if (toast.parentNode) {
+      toast.style.opacity = '0';
+      setTimeout(() => {
+        if (toast.parentNode) toast.remove();
+      }, 200);
+    }
+  }, 4000);
+}
+
+// Window control event listeners
+document.getElementById('btn-minimize').addEventListener('click', () => window.api.minimizeWindow());
+document.getElementById('btn-close').addEventListener('click', () => window.api.closeWindow());
+
+// Switch screens
+function showScreen(screenKey) {
+  Object.keys(screens).forEach(key => {
+    if (key === screenKey) {
+      screens[key].classList.add('active');
+    } else {
+      screens[key].classList.remove('active');
+    }
+  });
+}
+
+// Switch dashboard tabs
+function switchDashboardTab(tabKey) {
+  Object.keys(tabs).forEach(key => {
+    if (key === tabKey) {
+      tabs[key].classList.add('active');
+    } else {
+      tabs[key].classList.remove('active');
+    }
+  });
+  
+  // Highlight active sidebar navigation item
+  const navItems = document.querySelectorAll('.nav-item');
+  navItems.forEach(item => {
+    if (item.id === 'nav-tab-' + tabKey) {
+      item.classList.add('active');
+    } else {
+      item.classList.remove('active');
+    }
+  });
+}
+
+// Auth Tabs switching (Login/Signup)
+function switchAuthTab(tab) {
+  const tabLogin = document.getElementById('auth-tab-login');
+  const tabRegister = document.getElementById('auth-tab-register');
+  const formLogin = document.getElementById('form-login');
+  const formRegister = document.getElementById('form-register');
+
+  if (tab === 'login') {
+    tabLogin.classList.add('active');
+    tabRegister.classList.remove('active');
+    formLogin.classList.add('active');
+    formRegister.classList.remove('active');
+  } else {
+    tabLogin.classList.remove('active');
+    tabRegister.classList.add('active');
+    formLogin.classList.remove('active');
+    formRegister.classList.add('active');
+  }
+}
+
+// Firebase configuration views (Paste vs Manual)
+function switchConfigMode(mode) {
+  const pasteTab = document.getElementById('config-tab-paste');
+  const manualTab = document.getElementById('config-tab-manual');
+  const pasteView = document.getElementById('config-paste-view');
+  const manualView = document.getElementById('config-manual-view');
+
+  if (mode === 'paste') {
+    pasteTab.classList.add('active');
+    manualTab.classList.remove('active');
+    pasteView.classList.add('active');
+    manualView.classList.remove('active');
+  } else {
+    pasteTab.classList.remove('active');
+    manualTab.classList.add('active');
+    pasteView.classList.remove('active');
+    manualView.classList.add('active');
+  }
+}
+
+// Device UUID Generator / Loader
+function getOrCreateDeviceId(config) {
+  if (config.deviceId) {
+    return config.deviceId;
+  }
+  // Generate simple random device UUID
+  const newId = 'desktop-' + Math.random().toString(36).substr(2, 9) + '-' + Math.random().toString(36).substr(2, 9);
+  config.deviceId = newId;
+  window.api.writeConfig(config);
+  return newId;
+}
+
+// Initialize Application
+async function initApp() {
+  const config = await window.api.readConfig();
+  deviceId = getOrCreateDeviceId(config);
+  
+  // Set local settings
+  if (config.settings) {
+    localSettings = config.settings;
+  }
+  document.getElementById('toggle-sync-text').checked = localSettings.autoSyncText;
+  document.getElementById('toggle-sync-image').checked = localSettings.autoSyncImages;
+
+  // Listen to Tray settings changes
+  window.api.onSettingsChanged((newSettings) => {
+    localSettings = newSettings;
+    document.getElementById('toggle-sync-text').checked = localSettings.autoSyncText;
+    document.getElementById('toggle-sync-image').checked = localSettings.autoSyncImages;
+    showToast('Sync settings updated', 'info');
+  });
+
+  // Display device details in settings tab
+  document.getElementById('display-device-id').textContent = deviceId;
+  const currentDeviceName = config.deviceName || 'Desktop (' + navigator.platform + ')';
+  document.getElementById('display-device-name').textContent = currentDeviceName;
+  document.getElementById('device-name-input').value = currentDeviceName;
+
+  // Load autostart preference setting from system
+  try {
+    const isAutoStart = await window.api.getAutoStart();
+    document.getElementById('toggle-autostart').checked = isAutoStart;
+  } catch (err) {
+    console.error('Failed to load autostart preference:', err);
+  }
+
+  if (!config.firebaseConfig) {
+    showScreen('firebase');
+  } else {
+    initializeFirebase(config.firebaseConfig);
+  }
+}
+
+// Parse custom copy-pasted configuration
+function parseFirebaseConfig(input) {
+  try {
+    // 1. Try standard JSON parse
+    return JSON.parse(input);
+  } catch (e) {
+    // 2. If it's a JS object, extract key-values using regex (extremely robust for console code copy-paste)
+    const config = {};
+    const keys = ['apiKey', 'authDomain', 'databaseURL', 'projectId', 'storageBucket', 'messagingSenderId', 'appId'];
+    
+    keys.forEach(key => {
+      const regex = new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)["'\`]`, 'i');
+      const match = input.match(regex);
+      if (match && match[1]) {
+        config[key] = match[1];
+      }
+    });
+
+    if (config.apiKey && config.databaseURL) {
+      return config;
+    }
+  }
+  return null;
+}
+
+// Handle Save Configuration
+document.getElementById('btn-save-config').addEventListener('click', async () => {
+  let configObj = null;
+  const isPasteMode = document.getElementById('config-paste-view').classList.contains('active');
+
+  if (isPasteMode) {
+    const rawJson = document.getElementById('firebase-json-raw').value.trim();
+    if (!rawJson) {
+      showToast('Please enter your Firebase config JSON', 'error');
+      return;
+    }
+    configObj = parseFirebaseConfig(rawJson);
+  } else {
+    configObj = {
+      apiKey: document.getElementById('conf-api-key').value.trim(),
+      databaseURL: document.getElementById('conf-db-url').value.trim(),
+      authDomain: document.getElementById('conf-auth-domain').value.trim(),
+      projectId: document.getElementById('conf-project-id').value.trim(),
+      appId: document.getElementById('conf-app-id').value.trim(),
+      messagingSenderId: document.getElementById('conf-sender-id').value.trim()
+    };
+  }
+
+  if (!configObj || !configObj.apiKey || !configObj.databaseURL) {
+    showToast('Invalid Firebase configuration. Ensure API Key and Database URL are set.', 'error');
+    return;
+  }
+
+  const currentConfig = await window.api.readConfig();
+  currentConfig.firebaseConfig = configObj;
+  
+  const saved = await window.api.writeConfig(currentConfig);
+  if (saved) {
+    showToast('Firebase credentials saved successfully', 'success');
+    initializeFirebase(configObj);
+  } else {
+    showToast('Failed to save config', 'error');
+  }
+});
+
+// Initialize Firebase SDK
+function initializeFirebase(firebaseConfig) {
+  try {
+    // Sanitize config: strip trailing slash from databaseURL (Firebase SDK rejects it)
+    if (firebaseConfig.databaseURL) {
+      firebaseConfig.databaseURL = firebaseConfig.databaseURL.replace(/\/$/, '');
+    }
+    // Auto-derive authDomain from projectId when left blank
+    if ((!firebaseConfig.authDomain || firebaseConfig.authDomain === '') && firebaseConfig.projectId) {
+      firebaseConfig.authDomain = firebaseConfig.projectId + '.firebaseapp.com';
+    }
+
+    // If firebase app already exists, delete it first to reinitialize
+    if (firebase.apps.length > 0) {
+      firebase.app().delete().then(() => initFirebaseApp(firebaseConfig));
+    } else {
+      initFirebaseApp(firebaseConfig);
+    }
+  } catch (err) {
+    console.error('Firebase initialization error:', err);
+    showToast('Firebase connection failed: ' + err.message, 'error');
+    showScreen('firebase');
+  }
+}
+
+function initFirebaseApp(firebaseConfig) {
+  firebase.initializeApp(firebaseConfig);
+  db = firebase.database();
+  auth = firebase.auth();
+
+  // Display configuration settings in settings view
+  document.getElementById('display-project-id').textContent = firebaseConfig.projectId || 'N/A';
+  document.getElementById('display-db-url').textContent = firebaseConfig.databaseURL;
+
+  // Attach auth state listener
+  auth.onAuthStateChanged((user) => {
+    if (user) {
+      currentUid = user.uid;
+      showToast('Signed in as ' + (user.displayName || user.email), 'success');
+      setupDashboard(user);
+      showScreen('dashboard');
+    } else {
+      currentUid = null;
+      cleanupDashboard();
+      showScreen('auth');
+    }
+  });
+}
+
+// Redirect back to config if connection needs to be re-setup
+document.getElementById('link-setup-firebase').addEventListener('click', (e) => {
+  e.preventDefault();
+  showScreen('firebase');
+});
+document.getElementById('btn-reconfigure').addEventListener('click', () => {
+  showScreen('firebase');
+});
+
+// AUTHENTICATION HANDLERS
+// Login form
+document.getElementById('form-login').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const email = document.getElementById('login-email').value.trim();
+  const password = document.getElementById('login-password').value;
+
+  auth.signInWithEmailAndPassword(email, password)
+    .catch(err => {
+      showToast(err.message, 'error');
+    });
+});
+
+// Register form
+document.getElementById('form-register').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const name = document.getElementById('reg-name').value.trim();
+  const email = document.getElementById('reg-email').value.trim();
+  const password = document.getElementById('reg-password').value;
+
+  if (password.length < 6) {
+    showToast('Password must be at least 6 characters long', 'error');
+    return;
+  }
+
+  auth.createUserWithEmailAndPassword(email, password)
+    .then(async (userCredential) => {
+      const user = userCredential.user;
+      await user.updateProfile({ displayName: name });
+      
+      // Save profile name to Database matching mobile client structure
+      await db.ref('users/' + user.uid + '/profile').set({
+        name: name,
+        photo: 'sunset:🦊',
+        email: email,
+        createdAt: Date.now()
+      });
+      showToast('Registration successful', 'success');
+    })
+    .catch(err => {
+      showToast(err.message, 'error');
+    });
+});
+
+// Sign Out
+document.getElementById('btn-logout').addEventListener('click', () => {
+  auth.signOut()
+    .then(() => {
+      showToast('Signed out', 'info');
+    })
+    .catch(err => {
+      showToast(err.message, 'error');
+    });
+});
+
+// PROFILE MANAGEMENT HANDLERS
+// Track pending photo base64 to upload only on "Update Profile" submit
+let pendingPhotoBase64 = null;
+let pendingAvatarType = null; // 'photo' | 'preset' | null
+let pendingPresetValue = null;
+let selectedPreset = 'sunset';
+let selectedEmoji = '🦊';
+
+// Per-session clipboard history cache to prevent duplicate syncs
+let ignoreNextText = null;
+let ignoreNextImageEvent = false;
+
+// Open File Picker on profile image click
+document.querySelector('.profile-avatar-wrapper').addEventListener('click', () => {
+  document.getElementById('avatar-input').click();
+});
+
+// Convert uploaded picture to compressed base64 — preview only, no Firebase write
+document.getElementById('avatar-input').addEventListener('change', (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = (event) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      const maxDim = 128;
+      let width = img.width;
+      let height = img.height;
+
+      if (width > height) {
+        if (width > maxDim) { height *= maxDim / width; width = maxDim; }
+      } else {
+        if (height > maxDim) { width *= maxDim / height; height = maxDim; }
+      }
+
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+      const base64Data = canvas.toDataURL('image/jpeg', 0.8);
+
+      // Store pending — do NOT write to Firebase yet
+      pendingPhotoBase64 = base64Data;
+      pendingAvatarType = 'photo';
+
+      // Preview locally
+      const avatarImg = document.getElementById('profile-avatar');
+      const avatarEmoji = document.getElementById('profile-avatar-emoji');
+      avatarImg.src = base64Data;
+      avatarImg.style.display = 'block';
+      avatarEmoji.style.display = 'none';
+
+      showToast('Photo selected — click "Update Profile" to save', 'info');
+    };
+    img.src = event.target.result;
+  };
+  reader.readAsDataURL(file);
+});
+
+// Update Profile Form — saves name AND any pending photo/preset to Firebase
+document.getElementById('form-profile').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const name = document.getElementById('profile-name').value.trim();
+  if (!db || !currentUid) return;
+
+  const updates = {};
+  if (name) updates['users/' + currentUid + '/profile/name'] = name;
+
+  if (pendingAvatarType === 'photo' && pendingPhotoBase64) {
+    updates['users/' + currentUid + '/profile/photo'] = 'custom:' + pendingPhotoBase64.split(',')[1];
+  } else if (pendingAvatarType === 'preset') {
+    updates['users/' + currentUid + '/profile/photo'] = pendingPresetValue;
+  }
+
+  try {
+    await db.ref().update(updates);
+    pendingPhotoBase64 = null;
+    pendingAvatarType = null;
+    showToast('Profile updated successfully ✓', 'success');
+  } catch (err) {
+    showToast('Failed to update profile: ' + err.message, 'error');
+  }
+});
+
+// DASHBOARD SETUP & REALTIME SYNC LOGIC
+function setupDashboard(user) {
+  cleanupDashboard(); // Clear any existing dashboard listeners to prevent event duplication
+  startTime = Date.now();
+  
+  // Set profile inputs
+  document.getElementById('profile-name').value = user.displayName || '';
+  document.getElementById('profile-email-readonly').value = user.email || '';
+  document.getElementById('profile-uid-readonly').value = user.uid;
+
+  // Track status connection state
+  const statusBadge = document.getElementById('sync-status');
+  const statusText = statusBadge.querySelector('.status-text');
+  
+  const connectedRef = db.ref('.info/connected');
+  connectedRef.on('value', (snap) => {
+    if (snap.val() === true) {
+      statusBadge.className = 'status-badge connected';
+      statusText.textContent = 'Connected';
+    } else {
+      statusBadge.className = 'status-badge disconnected';
+      statusText.textContent = 'Disconnected';
+    }
+  });
+
+  // Register this device in Firebase; stays registered when app is offline
+  const deviceRef = db.ref('users/' + user.uid + '/devices/' + deviceId);
+  window.api.readConfig().then(config => {
+    const customName = config.deviceName || 'Desktop (' + navigator.platform + ')';
+    deviceRef.set({
+      id: deviceId,
+      lastActive: firebase.database.ServerValue.TIMESTAMP,
+      model: customName,
+      platform: 'Desktop'
+    }).catch(err => {
+      showToast('Device registry failed: ' + err.message, 'error');
+      console.error('Device registry error:', err);
+    });
+  });
+  
+  // Heartbeat — keep lastActive fresh every 60 s while app is open
+  const heartbeatInterval = setInterval(() => {
+    if (currentUid && db) {
+      db.ref('users/' + currentUid + '/devices/' + deviceId + '/lastActive').set(firebase.database.ServerValue.TIMESTAMP)
+        .catch(err => console.error('Heartbeat sync failed:', err));
+    } else {
+      clearInterval(heartbeatInterval);
+    }
+  }, 60000);
+
+  // Listen to profile changes in Firebase Realtime Database
+  profileListenerRef = db.ref('users/' + user.uid + '/profile');
+  profileListenerRef.on('value', (snapshot) => {
+    const profile = snapshot.val();
+    if (profile) {
+      if (profile.name) {
+        document.getElementById('profile-name').value = profile.name;
+      }
+      
+      const avatarImg = document.getElementById('profile-avatar');
+      const avatarEmoji = document.getElementById('profile-avatar-emoji');
+      const avatarWrapper = document.getElementById('profile-avatar-wrapper');
+
+      // Clear any previous preset classes
+      avatarWrapper.className = 'profile-avatar-wrapper';
+
+      if (profile.photo && profile.photo.trim() !== '') {
+        const photoStr = profile.photo;
+        if (photoStr.startsWith('custom:')) {
+          const rawBase64 = photoStr.replace('custom:', '');
+          avatarImg.src = 'data:image/jpeg;base64,' + rawBase64;
+          avatarImg.style.display = 'block';
+          avatarEmoji.style.display = 'none';
+        } else if (photoStr.includes(':')) {
+          const parts = photoStr.split(':');
+          const presetName = parts[0];
+          const emoji = parts[1];
+          selectedPreset = presetName;
+          selectedEmoji = emoji;
+
+          avatarImg.style.display = 'none';
+          avatarEmoji.textContent = emoji;
+          avatarEmoji.style.display = 'block';
+          avatarWrapper.classList.add('preset-' + presetName);
+        } else {
+          avatarImg.src = 'data:image/jpeg;base64,' + photoStr;
+          avatarImg.style.display = 'block';
+          avatarEmoji.style.display = 'none';
+        }
+      } else {
+        // Return default icon
+        avatarImg.src = "data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'><path d='M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2'/><circle cx='12' cy='7' r='4'/></svg>";
+        avatarImg.style.display = 'block';
+        avatarEmoji.style.display = 'none';
+      }
+    }
+  }, (error) => {
+    showToast('Profile sync failed: ' + error.message, 'error');
+    console.error('Profile sync error:', error);
+  });
+
+  // Listen to all connected devices to resolve device details dynamically
+  devicesListenerRef = db.ref('users/' + user.uid + '/devices');
+  devicesListenerRef.on('value', (snapshot) => {
+    devicesCache = snapshot.val() || {};
+    // Debounce devices render to avoid thrashing when multiple devices update simultaneously
+    if (devicesRenderTimer) clearTimeout(devicesRenderTimer);
+    devicesRenderTimer = setTimeout(() => {
+      updateDeviceNamesInUI();
+      renderDevicesList();
+      devicesRenderTimer = null;
+    }, 300);
+  }, (error) => {
+    console.error('Devices sync error:', error);
+  });
+
+  // Clear UI history list initially
+  const listContainer = document.getElementById('history-list');
+  listContainer.innerHTML = '';
+  historyCache = {};
+
+  // Setup Clipboard Realtime Listeners
+  // Listen for remote clipboard additions
+  historyListenerRef = db.ref('users/' + user.uid + '/clipboard/history');
+  
+  // Listen to child additions to sync clipboard
+  historyListenerRef.on('child_added', (snapshot) => {
+    const item = snapshot.val();
+    const itemKey = snapshot.key;
+    
+    // Store in global cache (lightweight — images use hash, not full base64)
+    cacheItem(itemKey, item);
+
+    // Remove "no items" message
+    const noItems = listContainer.querySelector('.no-items-message');
+    if (noItems) noItems.remove();
+
+    // Render in UI list
+    addHistoryItemToUI(itemKey, item);
+
+    // Sync to local clipboard ONLY if:
+    // 1. It is created after connection is established
+    // 2. It was copied from ANOTHER device
+    if (item.timestamp > startTime && item.deviceId !== deviceId) {
+      if (item.text && item.text.startsWith('base64_image:')) {
+        if (localSettings.autoSyncImages) {
+          const rawBase64 = item.text.replace('base64_image:', '');
+          ignoreNextImageEvent = true; // Tell watcher to ignore the copy event we trigger ourselves
+          window.api.writeImage(rawBase64);
+          showToast('Synced image copied to clipboard', 'success');
+        }
+      } else if (item.text) {
+        if (localSettings.autoSyncText) {
+          ignoreNextText = item.text.trim(); // Tell watcher to ignore the copy event we trigger ourselves
+          window.api.writeText(item.text);
+          showToast('Synced text copied to clipboard', 'success');
+        }
+      }
+    }
+  }, (error) => {
+    showToast('Clipboard sync failed: ' + error.message, 'error');
+    console.error('Clipboard sync error:', error);
+  });
+
+  // Listen for deletions or updates (like pin changes)
+  historyListenerRef.on('child_removed', (snapshot) => {
+    delete historyCache[snapshot.key];
+    const card = document.getElementById('history-item-' + snapshot.key);
+    if (card) {
+      card.remove();
+      if (listContainer.children.length === 0) {
+        listContainer.innerHTML = `
+          <div class="no-items-message">
+            <p>No synced items yet. Try copying something on your keyboard or desktop!</p>
+          </div>
+        `;
+      }
+    }
+  });
+
+  historyListenerRef.on('child_changed', (snapshot) => {
+    const item = snapshot.val();
+    cacheItem(snapshot.key, item);
+    const card = document.getElementById('history-item-' + snapshot.key);
+    if (card) {
+      // Update pin style
+      if (item.pinned) {
+        card.classList.add('pinned');
+        card.querySelector('.btn-pin').classList.add('pin-active');
+        // Move pinned card to top of the list container
+        listContainer.insertBefore(card, listContainer.firstChild);
+      } else {
+        card.classList.remove('pinned');
+        card.querySelector('.btn-pin').classList.remove('pin-active');
+      }
+    }
+  });
+
+  // Register IPC clipboard handlers — stored so we can remove them on logout
+  // Local Copy Handlers
+  // Local Copy Handlers
+  window.api.onTextCopied((text) => {
+    if (!localSettings.autoSyncText || !db || !currentUid) return;
+    const trimmed = (text || '').trim();
+    if (!trimmed) return;
+
+    // Check if we should ignore this copy event (since we triggered it ourselves)
+    if (ignoreNextText === trimmed) {
+      ignoreNextText = null;
+      return;
+    }
+    ignoreNextText = null;
+
+    // Check for duplicate text in historyCache. If exists, delete the old duplicate first.
+    const duplicateKey = Object.keys(historyCache).find(key => {
+      const h = historyCache[key];
+      return h && !h.isImage && h.text && h.text.trim() === trimmed;
+    });
+
+    const timestamp = Date.now();
+    const item = {
+      deviceId: deviceId,
+      pinned: false,
+      text: trimmed,
+      timestamp: timestamp
+    };
+
+    if (duplicateKey) {
+      db.ref('users/' + currentUid + '/clipboard/history/' + duplicateKey).remove().then(() => {
+        db.ref('users/' + currentUid + '/clipboard/history/' + timestamp).set(item).then(() => {
+          showToast('Text synchronized ✓', 'info');
+        }).catch(err => console.error(err));
+      }).catch(err => console.error(err));
+    } else {
+      db.ref('users/' + currentUid + '/clipboard/history/' + timestamp).set(item).then(() => {
+        showToast('Text synchronized ✓', 'info');
+      }).catch(err => {
+        showToast('Sync failed: ' + err.message, 'error');
+        console.error('Failed to sync text:', err);
+      });
+    }
+
+    // Also write to latest node so other devices get suggestions
+    db.ref('users/' + currentUid + '/clipboard/latest').set(item)
+      .catch(err => console.error('Failed to update latest:', err));
+  });
+
+  window.api.onImageCopied((base64) => {
+    if (!localSettings.autoSyncImages || !db || !currentUid) return;
+
+    // Check if we should ignore this copy event (since we triggered it ourselves)
+    if (ignoreNextImageEvent) {
+      ignoreNextImageEvent = false;
+      return;
+    }
+
+    // Check for duplicate image in historyCache using hash comparison (no full base64 in memory)
+    const incomingHash = quickHash('base64_image:' + base64);
+    const duplicateKey = Object.keys(historyCache).find(key => {
+      const h = historyCache[key];
+      return h && h.isImage && h.imgHash === incomingHash;
+    });
+
+    const timestamp = Date.now();
+    const item = {
+      deviceId: deviceId,
+      pinned: false,
+      text: 'base64_image:' + base64,
+      timestamp: timestamp
+    };
+
+    if (duplicateKey) {
+      db.ref('users/' + currentUid + '/clipboard/history/' + duplicateKey).remove().then(() => {
+        db.ref('users/' + currentUid + '/clipboard/history/' + timestamp).set(item).then(() => {
+          showToast('Image synchronized ✓', 'info');
+        }).catch(err => console.error(err));
+      }).catch(err => console.error(err));
+    } else {
+      db.ref('users/' + currentUid + '/clipboard/history/' + timestamp).set(item).then(() => {
+        showToast('Image synchronized ✓', 'info');
+      }).catch(err => {
+        showToast('Sync failed: ' + err.message, 'error');
+        console.error('Failed to sync image:', err);
+      });
+    }
+
+    // Also write to latest node so other devices get suggestions
+    db.ref('users/' + currentUid + '/clipboard/latest').set(item)
+      .catch(err => console.error('Failed to update latest:', err));
+  });
+}
+
+function cleanupDashboard() {
+  historyCache = {};
+  if (historyListenerRef) {
+    historyListenerRef.off();
+    historyListenerRef = null;
+  }
+  if (profileListenerRef) {
+    profileListenerRef.off();
+    profileListenerRef = null;
+  }
+  if (devicesListenerRef) {
+    devicesListenerRef.off();
+    devicesListenerRef = null;
+  }
+}
+
+// Format relative time helper for device inactivity duration
+function formatLastActive(timestamp) {
+  if (!timestamp) return 'Never active';
+  
+  const now = Date.now();
+  const diffMs = now - timestamp;
+  
+  // Under 1 minute
+  if (diffMs < 60000) {
+    return 'Active just now';
+  }
+  
+  const diffMins = Math.floor(diffMs / 60000);
+  if (diffMins < 60) {
+    return `${diffMins} min ago`;
+  }
+  
+  const diffHours = Math.floor(diffMins / 60);
+  if (diffHours < 24) {
+    return `${diffHours} ${diffHours === 1 ? 'hr' : 'hrs'} ago`;
+  }
+  
+  const diffDays = Math.floor(diffHours / 24);
+  if (diffDays === 1) {
+    return 'yesterday';
+  }
+  if (diffDays < 7) {
+    return `${diffDays} days ago`;
+  }
+  
+  // Return standard month/day formatting
+  const dateObj = new Date(timestamp);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const month = months[dateObj.getMonth()];
+  const date = dateObj.getDate();
+  const hour = dateObj.getHours().toString().padStart(2, '0');
+  const min = dateObj.getMinutes().toString().padStart(2, '0');
+  
+  return `${month} ${date} ${hour}:${min}`;
+}
+
+// Render the list of connected/linked devices in the Linked Devices Tab
+function renderDevicesList() {
+  const devicesListContainer = document.getElementById('devices-list');
+  if (!devicesListContainer) return;
+
+  devicesListContainer.innerHTML = '';
+  const devicesKeys = Object.keys(devicesCache);
+
+  // Update dynamic devices count in view header
+  const countEl = document.getElementById('devices-count');
+  if (countEl) {
+    countEl.textContent = devicesKeys.length;
+  }
+
+  if (devicesKeys.length === 0) {
+    devicesListContainer.innerHTML = `
+      <div class="no-items-message">
+        <p>No connected devices found.</p>
+      </div>
+    `;
+    return;
+  }
+
+  devicesKeys.forEach(key => {
+    const dev = devicesCache[key];
+    if (!dev) return;
+
+    const isThisDevice = key === deviceId;
+    const isDesktop = dev.platform === 'Desktop' || key.startsWith('desktop-');
+    
+    // Check if device was active in the last 3 minutes
+    const isOnline = dev.lastActive && (Date.now() - dev.lastActive < 180000);
+
+    const deviceCard = document.createElement('div');
+    deviceCard.className = 'device-card';
+    
+    const iconSvg = isDesktop
+      ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`;
+
+    // Configure status badge class and text content
+    const badgeText = isThisDevice ? 'This Device' : (isOnline ? 'Online' : formatLastActive(dev.lastActive));
+    const badgeClass = isThisDevice ? 'this-device' : (isOnline ? 'online' : 'offline');
+
+    deviceCard.innerHTML = `
+      <div class="device-card-icon">
+        ${iconSvg}
+      </div>
+      <div class="device-card-info">
+        <div class="device-card-name">${escapeHtml(dev.model || 'Unknown Device')}</div>
+        <div class="device-card-meta">
+          <span>Platform: <strong>${escapeHtml(dev.platform || 'Android')}</strong></span>
+          <span>ID: <strong>${escapeHtml(key)}</strong></span>
+        </div>
+      </div>
+      <div class="device-card-badge ${badgeClass}">
+        ${badgeText}
+      </div>
+    `;
+
+    devicesListContainer.appendChild(deviceCard);
+  });
+}
+
+// Resolve device platform and model display name
+function getDeviceDisplayName(devId) {
+  if (devicesCache && devicesCache[devId]) {
+    const dev = devicesCache[devId];
+    return `${dev.platform} - ${dev.model}`;
+  }
+  return devId && devId.startsWith('desktop-') ? 'Desktop Client' : 'Android Keyboard';
+}
+
+// Walk through UI cards and update device display names Reactively
+function updateDeviceNamesInUI() {
+  const cards = document.querySelectorAll('.history-card');
+  cards.forEach(card => {
+    const devId = card.getAttribute('data-device-id');
+    if (devId) {
+      const displayLabel = card.querySelector('.device-model');
+      if (displayLabel) {
+        displayLabel.textContent = getDeviceDisplayName(devId);
+      }
+    }
+  });
+}
+
+// Render dynamic history card item in dashboard view
+function addHistoryItemToUI(key, item) {
+  const listContainer = document.getElementById('history-list');
+  const isImage = item.text && item.text.startsWith('base64_image:');
+  const cleanText = isImage ? '' : (item.text || '').trim();
+  const rawBase64 = isImage ? item.text.replace('base64_image:', '') : '';
+
+  // Skip re-rendering if card already exists in DOM — only update class/pin state
+  let card = document.getElementById('history-item-' + key);
+  if (card) {
+    card.className = `history-card ${item.pinned ? 'pinned' : ''}`;
+    return;
+  }
+
+  card = document.createElement('div');
+  card.id = 'history-item-' + key;
+  card.className = `history-card ${item.pinned ? 'pinned' : ''}`;
+  card.setAttribute('data-device-id', item.deviceId || '');
+
+  // Formatting date/time display
+  const dateObj = new Date(item.timestamp);
+  const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  // Select appropriate device platform icon
+  const isDesktop = item.deviceId && item.deviceId.startsWith('desktop-');
+  const deviceIconSvg = isDesktop
+    ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>`
+    : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>`;
+
+  card.innerHTML = `
+    <div class="item-icon ${isImage ? 'image-preview-container' : ''}">
+      ${isImage 
+        ? `<img src="data:image/jpeg;base64,${rawBase64}" alt="thumbnail">`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
+      }
+    </div>
+    <div class="item-body">
+      <div class="item-meta">
+        <div class="device-info">
+          <span class="device-icon">${deviceIconSvg}</span>
+          <span class="device-model">${getDeviceDisplayName(item.deviceId)}</span>
+        </div>
+        <span class="item-time">${timeStr}</span>
+      </div>
+      <div class="item-content ${isImage ? 'content-image' : ''}">${isImage ? `<img src="data:image/jpeg;base64,${rawBase64}" title="Click to copy picture">` : escapeHtml(cleanText)}</div>
+    </div>
+    <div class="item-actions">
+      <button class="action-btn btn-pin ${item.pinned ? 'pin-active' : ''}" title="Pin Item">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <g transform="rotate(45 12 12)">
+            <line x1="12" y1="17" x2="12" y2="22" />
+            <path d="M5 12V6a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v6" />
+            <path d="M2 12h20" />
+            <path d="M12 12h.01" />
+          </g>
+        </svg>
+      </button>
+      <button class="action-btn btn-copy" title="Copy to Clipboard">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>
+      <button class="action-btn btn-delete delete-hover" title="Remove Record">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+      </button>
+    </div>
+  `;
+
+  // Click handler to toggle expanded view for multiline texts
+  if (!isImage) {
+    const contentEl = card.querySelector('.item-content');
+    contentEl.style.cursor = 'pointer';
+    contentEl.addEventListener('click', () => {
+      contentEl.classList.toggle('expanded');
+    });
+  }
+
+  // Attach button click events
+  card.querySelector('.btn-copy').addEventListener('click', () => {
+    if (isImage) {
+      ignoreNextImageEvent = true;
+      window.api.writeImage(rawBase64);
+      showToast('Image copied to clipboard', 'success');
+    } else {
+      ignoreNextText = cleanText;
+      window.api.writeText(cleanText);
+      showToast('Text copied to clipboard', 'success');
+    }
+  });
+
+  if (isImage) {
+    card.querySelector('.item-content img').addEventListener('click', () => {
+      ignoreNextImageEvent = true;
+      window.api.writeImage(rawBase64);
+      showToast('Image copied to clipboard', 'success');
+    });
+  }
+
+  card.querySelector('.btn-pin').addEventListener('click', () => {
+    if (db && currentUid) {
+      const pinBtn = card.querySelector('.btn-pin');
+      const isCurrentlyPinned = pinBtn.classList.contains('pin-active');
+      db.ref('users/' + currentUid + '/clipboard/history/' + key + '/pinned').set(!isCurrentlyPinned)
+        .catch(err => showToast('Failed to pin: ' + err.message, 'error'));
+    }
+  });
+
+  card.querySelector('.btn-delete').addEventListener('click', () => {
+    if (db && currentUid) {
+      db.ref('users/' + currentUid + '/clipboard/history/' + key).remove()
+        .then(() => showToast('History record removed', 'info'))
+        .catch(err => showToast('Failed to remove: ' + err.message, 'error'));
+    }
+  });
+
+  // Prepend to top or append below pinned items
+  if (item.pinned) {
+    listContainer.insertBefore(card, listContainer.firstChild);
+  } else {
+    // Put after pinned items, or just at the end of the container
+    const pinnedCards = listContainer.querySelectorAll('.history-card.pinned');
+    if (pinnedCards.length > 0) {
+      const lastPinned = pinnedCards[pinnedCards.length - 1];
+      lastPinned.after(card);
+    } else {
+      listContainer.insertBefore(card, listContainer.firstChild);
+    }
+  }
+
+  // Enforce DOM item cap: remove oldest non-pinned cards beyond MAX_HISTORY_ITEMS
+  const allCards = listContainer.querySelectorAll('.history-card:not(.pinned)');
+  if (allCards.length > MAX_HISTORY_ITEMS) {
+    for (let i = MAX_HISTORY_ITEMS; i < allCards.length; i++) {
+      allCards[i].remove();
+    }
+  }
+}
+
+// Premium glassmorphic confirmation modal dialog
+function showConfirmDialog(title, message) {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('confirm-modal');
+    const titleEl = document.getElementById('confirm-modal-title');
+    const messageEl = document.getElementById('confirm-modal-message');
+    const btnOk = document.getElementById('btn-confirm-ok');
+    const btnCancel = document.getElementById('btn-confirm-cancel');
+
+    titleEl.textContent = title;
+    messageEl.textContent = message;
+
+    // Show the modal
+    modal.classList.add('active');
+
+    const handleAction = (confirmed) => {
+      modal.classList.remove('active');
+      
+      // Clean up event listeners by replacing buttons with clones
+      const newOk = btnOk.cloneNode(true);
+      const newCancel = btnCancel.cloneNode(true);
+      btnOk.parentNode.replaceChild(newOk, btnOk);
+      btnCancel.parentNode.replaceChild(newCancel, btnCancel);
+      
+      resolve(confirmed);
+    };
+
+    // Listeners for click events
+    document.getElementById('btn-confirm-ok').addEventListener('click', () => handleAction(true));
+    document.getElementById('btn-confirm-cancel').addEventListener('click', () => handleAction(false));
+  });
+}
+
+// Clear this device's synced history from Firebase Database
+async function clearDeviceSyncFromDatabase() {
+  if (!db || !currentUid) {
+    showToast('Not connected to Firebase', 'error');
+    return;
+  }
+  
+  try {
+    const snapshot = await db.ref('users/' + currentUid + '/clipboard/history').once('value');
+    const history = snapshot.val();
+    if (!history) {
+      showToast('No history found to clear', 'info');
+      return;
+    }
+
+    let deleteCount = 0;
+    const updates = {};
+    
+    Object.keys(history).forEach(key => {
+      if (history[key] && history[key].deviceId === deviceId) {
+        updates['users/' + currentUid + '/clipboard/history/' + key] = null;
+        deleteCount++;
+      }
+    });
+
+    if (deleteCount === 0) {
+      showToast('No items found from this device in Firebase', 'info');
+      return;
+    }
+
+    // Check if the latest node was set by this device and delete it too
+    const latestSnap = await db.ref('users/' + currentUid + '/clipboard/latest').once('value');
+    const latestItem = latestSnap.val();
+    if (latestItem && latestItem.deviceId === deviceId) {
+      updates['users/' + currentUid + '/clipboard/latest'] = null;
+    }
+
+    await db.ref().update(updates);
+    showToast(`Removed ${deleteCount} items synced by this device from Firebase ✓`, 'success');
+  } catch (err) {
+    showToast('Failed to clear sync: ' + err.message, 'error');
+    console.error('Clear sync error:', err);
+  }
+}
+
+// Sanitize HTML string helper
+function escapeHtml(text) {
+  if (!text) return '';
+  const map = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#039;'
+  };
+  return text.replace(/[&<>"']/g, function(m) { return map[m]; });
+}
+
+// Local Sync options changes listener
+document.getElementById('toggle-sync-text').addEventListener('change', (e) => {
+  localSettings.autoSyncText = e.target.checked;
+  saveLocalSettings();
+});
+
+document.getElementById('toggle-sync-image').addEventListener('change', (e) => {
+  localSettings.autoSyncImages = e.target.checked;
+  saveLocalSettings();
+});
+
+async function saveLocalSettings() {
+  const currentConfig = await window.api.readConfig();
+  currentConfig.settings = localSettings;
+  await window.api.writeConfig(currentConfig);
+  window.api.updateTray();
+}
+
+// Clear history view locally (disconnect listeners and empty container)
+document.getElementById('btn-clear-history').addEventListener('click', () => {
+  const listContainer = document.getElementById('history-list');
+  listContainer.innerHTML = `
+    <div class="no-items-message">
+      <p>No synced items yet. Try copying something on your keyboard or desktop!</p>
+    </div>
+  `;
+  showToast('Clipboard view cleared locally', 'info');
+});
+
+// Run Setup on load
+window.addEventListener('DOMContentLoaded', () => {
+  initApp();
+
+  // Auto-hide scrollbar: show thumb on scroll, hide after 1s of inactivity
+  const scrollTimers = new WeakMap();
+  const scrollTargets = [
+    document.getElementById('history-list'),
+    document.getElementById('tab-profile'),
+    document.getElementById('tab-devices'),
+    document.getElementById('tab-settings')
+  ].filter(Boolean);
+
+  scrollTargets.forEach(el => {
+    el.addEventListener('scroll', () => {
+      el.classList.add('is-scrolling');
+      if (scrollTimers.has(el)) clearTimeout(scrollTimers.get(el));
+      scrollTimers.set(el, setTimeout(() => {
+        el.classList.remove('is-scrolling');
+      }, 1000));
+    }, { passive: true });
+  });
+
+  // Tab bindings to replace forbidden inline onclick Handlers (for strict CSP compliance)
+  document.getElementById('nav-tab-sync').addEventListener('click', () => switchDashboardTab('sync'));
+  document.getElementById('nav-tab-profile').addEventListener('click', () => switchDashboardTab('profile'));
+  document.getElementById('nav-tab-devices').addEventListener('click', () => switchDashboardTab('devices'));
+  document.getElementById('nav-tab-settings').addEventListener('click', () => switchDashboardTab('settings'));
+
+  document.getElementById('config-tab-paste').addEventListener('click', () => switchConfigMode('paste'));
+  document.getElementById('config-tab-manual').addEventListener('click', () => switchConfigMode('manual'));
+
+  document.getElementById('auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
+  document.getElementById('auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+  // Preset Avatar Creator event listeners
+  const presetCircles = document.querySelectorAll('.preset-circle');
+  const emojiItems = document.querySelectorAll('.emoji-item');
+  const avatarWrapper = document.getElementById('profile-avatar-wrapper');
+  const avatarImg = document.getElementById('profile-avatar');
+  const avatarEmoji = document.getElementById('profile-avatar-emoji');
+
+
+  // Preset/emoji selection — live preview + store pending value
+
+  presetCircles.forEach(circle => {
+    circle.addEventListener('click', () => {
+      presetCircles.forEach(c => c.classList.remove('active'));
+      circle.classList.add('active');
+      selectedPreset = circle.getAttribute('data-preset');
+      pendingPresetValue = selectedPreset + ':' + selectedEmoji;
+      pendingAvatarType = 'preset';
+
+      // Live preview
+      avatarImg.style.display = 'none';
+      avatarEmoji.textContent = selectedEmoji;
+      avatarEmoji.style.display = 'block';
+      avatarWrapper.className = 'profile-avatar-wrapper preset-' + selectedPreset;
+    });
+  });
+
+  emojiItems.forEach(item => {
+    if (item.id === 'btn-custom-emoji') return; // handled separately
+    item.addEventListener('click', () => {
+      emojiItems.forEach(i => i.classList.remove('active'));
+      item.classList.add('active');
+      selectedEmoji = item.getAttribute('data-emoji');
+      pendingPresetValue = selectedPreset + ':' + selectedEmoji;
+      pendingAvatarType = 'preset';
+
+      // Live preview
+      avatarImg.style.display = 'none';
+      avatarEmoji.textContent = selectedEmoji;
+      avatarEmoji.style.display = 'block';
+      avatarWrapper.className = 'profile-avatar-wrapper preset-' + selectedPreset;
+    });
+  });
+
+  // Custom emoji + button toggle
+  const customEmojiInput = document.getElementById('custom-emoji-input');
+  const btnCustomEmoji = document.getElementById('btn-custom-emoji');
+  btnCustomEmoji.addEventListener('click', () => {
+    customEmojiInput.classList.toggle('visible');
+    if (customEmojiInput.classList.contains('visible')) customEmojiInput.focus();
+  });
+  customEmojiInput.addEventListener('input', () => {
+    const val = [...customEmojiInput.value].slice(0, 2).join('');
+    if (!val) return;
+    selectedEmoji = val;
+    pendingPresetValue = selectedPreset + ':' + selectedEmoji;
+    pendingAvatarType = 'preset';
+
+    // Live preview
+    avatarImg.style.display = 'none';
+    avatarEmoji.textContent = selectedEmoji;
+    avatarEmoji.style.display = 'block';
+    avatarWrapper.className = 'profile-avatar-wrapper preset-' + selectedPreset;
+
+    emojiItems.forEach(i => i.classList.remove('active'));
+    btnCustomEmoji.classList.add('active');
+  });
+
+  // Windows Startup preference toggle listener
+  document.getElementById('toggle-autostart').addEventListener('change', (e) => {
+    window.api.setAutoStart(e.target.checked);
+    showToast(e.target.checked ? 'App set to launch on Windows startup ✓' : 'App removed from Windows startup', 'success');
+  });
+
+  // Clear this device's sync listener
+  document.getElementById('btn-clear-device-sync').addEventListener('click', async () => {
+    const confirmed = await showConfirmDialog(
+      'Clear Synced Items',
+      'Are you sure you want to delete all clipboard items synced by THIS device from the database? This action cannot be undone.'
+    );
+    if (confirmed) {
+      clearDeviceSyncFromDatabase();
+    }
+  });
+
+  // Inline Device Name Edit Toggles
+  const btnEditName = document.getElementById('btn-edit-device-name');
+  const btnCancelEditName = document.getElementById('btn-cancel-edit-device-name');
+  const displayNameRow = document.getElementById('device-name-display-row');
+  const editNameForm = document.getElementById('form-device-name');
+  const nameInput = document.getElementById('device-name-input');
+
+  btnEditName.addEventListener('click', () => {
+    displayNameRow.style.display = 'none';
+    editNameForm.style.display = 'flex';
+    nameInput.focus();
+  });
+
+  btnCancelEditName.addEventListener('click', () => {
+    // Reset to current display text
+    nameInput.value = document.getElementById('display-device-name').textContent;
+    editNameForm.style.display = 'none';
+    displayNameRow.style.display = 'flex';
+  });
+
+  // Device name update form submission
+  editNameForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const customName = nameInput.value.trim();
+    if (!customName) return;
+
+    try {
+      const config = await window.api.readConfig();
+      config.deviceName = customName;
+      await window.api.writeConfig(config);
+
+      document.getElementById('display-device-name').textContent = customName;
+
+      // Close the inline edit form
+      editNameForm.style.display = 'none';
+      displayNameRow.style.display = 'flex';
+
+      if (db && currentUid) {
+        await db.ref('users/' + currentUid + '/devices/' + deviceId).update({
+          model: customName,
+          lastActive: firebase.database.ServerValue.TIMESTAMP
+        });
+        showToast('Device name updated successfully ✓', 'success');
+      } else {
+        showToast('Device name updated locally ✓', 'success');
+      }
+    } catch (err) {
+      showToast('Failed to update device name: ' + err.message, 'error');
+      console.error('Failed to update device name:', err);
+    }
+  });
+});

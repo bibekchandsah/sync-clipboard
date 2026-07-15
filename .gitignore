@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+
+# Neutralino Output
+dist/
+.storage/
+*.log
+bin/
+
+# Environment variables
+.env
+.env.local
+
+# Web/Vercel
+.vercel/
+
+# OS/Editor Files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+letssync-rtdb-export.json
