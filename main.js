@@ -297,13 +297,18 @@ ipcMain.on('settings:update-tray', () => {
 
 // Auto-Start IPC Handlers
 ipcMain.handle('autostart:get', () => {
-  return app.getLoginItemSettings().openAtLogin;
+  const isDev = !app.isPackaged;
+  return app.getLoginItemSettings({
+    args: isDev ? [app.getAppPath()] : []
+  }).openAtLogin;
 });
 
 ipcMain.on('autostart:set', (event, enable) => {
+  const isDev = !app.isPackaged;
   app.setLoginItemSettings({
     openAtLogin: enable,
-    path: app.getPath('exe')
+    path: process.execPath,
+    args: isDev ? [app.getAppPath()] : []
   });
 });
 

@@ -35,6 +35,13 @@ let isInitialLoadComplete = false;
 const MAX_HISTORY_ITEMS = 50;
 let devicesRenderTimer = null;
 
+// Admin Mode State
+const ADMIN_EMAIL = 'bibekchandsah@gmail.com';
+let isAdminMode = false;
+let adminUsersCache = {};
+let viewingUid = null; // null = viewing own data, set to a UID when admin views another user
+let adminUsersListenerRef = null;
+
 // Resolve correct image MIME type dynamically
 function getBase64DataUrl(base64) {
   const clean = base64.replace(/\s/g, '');
@@ -277,8 +284,28 @@ async function initApp() {
     console.error('Failed to load autostart preference:', err);
   }
 
+  let envConfig = null;
+  try {
+    const envResponse = await fetch('/.env');
+    if (envResponse.ok) {
+      const envText = await envResponse.text();
+      const apiKeyMatch = envText.match(/API_KEY=(.+)/i);
+      const dbUrlMatch = envText.match(/DATABASE_URL=(.+)/i);
+      if (apiKeyMatch && dbUrlMatch) {
+        envConfig = {
+          apiKey: apiKeyMatch[1].trim(),
+          databaseURL: dbUrlMatch[1].trim()
+        };
+      }
+    }
+  } catch (e) {}
+
   if (!config.firebaseConfig) {
-    showScreen('firebase');
+    if (envConfig) {
+      initializeFirebase(envConfig);
+    } else {
+      showScreen('firebase');
+    }
   } else {
     initializeFirebase(config.firebaseConfig);
   }
@@ -433,12 +460,30 @@ function initFirebaseApp(firebaseConfig) {
   auth.onAuthStateChanged(async (user) => {
     if (user) {
       currentUid = user.uid;
+      isAdminMode = (user.email === ADMIN_EMAIL);
+      viewingUid = null;
       showToast('Signed in as ' + (user.displayName || user.email), 'success');
       setupDashboard(user);
       showScreen('dashboard');
+
+      // Show admin UI if admin
+      if (isAdminMode) {
+        const adminBar = document.getElementById('admin-users-bar');
+        if (adminBar) adminBar.style.display = 'flex';
+        const adminNav = document.getElementById('nav-tab-admin');
+        if (adminNav) adminNav.style.display = '';
+        loadAdminUsersBar();
+      }
     } else {
       currentUid = null;
+      isAdminMode = false;
+      viewingUid = null;
       cleanupDashboard();
+      // Hide admin UI
+      const adminBar = document.getElementById('admin-users-bar');
+      if (adminBar) adminBar.style.display = 'none';
+      const adminNav = document.getElementById('nav-tab-admin');
+      if (adminNav) adminNav.style.display = 'none';
       attemptAutoLogin();
     }
   });
@@ -491,15 +536,29 @@ document.getElementById('form-login').addEventListener('submit', (e) => {
   const email = document.getElementById('login-email').value.trim();
   const password = document.getElementById('login-password').value;
 
+  const btn = e.target.querySelector('button[type="submit"]');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 50 50" style="width: 20px; height: 20px; vertical-align: middle; margin-right: 8px;"><style>@keyframes rotate { 100% { transform: rotate(360deg); } } @keyframes dash { 0% { stroke-dasharray: 1, 150; stroke-dashoffset: 0; } 50% { stroke-dasharray: 90, 150; stroke-dashoffset: -35; } 100% { stroke-dasharray: 90, 150; stroke-dashoffset: -124; } }</style><circle cx="25" cy="25" r="20" fill="none" stroke-width="5" style="stroke: currentColor; stroke-linecap: round; animation: dash 1.5s ease-in-out infinite;"></circle><circle cx="25" cy="25" r="20" fill="none" stroke-width="0" style="animation: rotate 2s linear infinite;"></circle></svg><span style="vertical-align: middle; display: inline-block; animation: rotate 2s linear infinite;">⟳</span> Signing in...`;
+  // Simplify spinner to use a CSS spinning icon since inline keyframes inside SVG can be clunky
+  btn.innerHTML = `<span style="display: inline-block; animation: spin 1s linear infinite; margin-right: 8px;">⟳</span> Signing in...`;
+  // Actually, let's use a nice SVG spinner with global CSS
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Signing in...`;
+  btn.disabled = true;
+
   auth.signInWithEmailAndPassword(email, password)
     .then(async () => {
       // Save credentials for auto-login on restart
       const config = await window.api.readConfig();
       config.auth = { email, password };
       await window.api.writeConfig(config);
+      
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     })
     .catch(err => {
       showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     });
 });
 
@@ -514,6 +573,11 @@ document.getElementById('form-register').addEventListener('submit', (e) => {
     showToast('Password must be at least 6 characters long', 'error');
     return;
   }
+
+  const btn = e.target.querySelector('button[type="submit"]');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Creating Account...`;
+  btn.disabled = true;
 
   auth.createUserWithEmailAndPassword(email, password)
     .then(async (userCredential) => {
@@ -533,9 +597,14 @@ document.getElementById('form-register').addEventListener('submit', (e) => {
         createdAt: Date.now()
       });
       showToast('Registration successful', 'success');
+      
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     })
     .catch(err => {
       showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     });
 });
 
@@ -639,6 +708,107 @@ document.getElementById('form-profile').addEventListener('submit', async (e) => 
     showToast('Failed to update profile: ' + err.message, 'error');
   }
 });
+
+// ADMIN FUNCTIONALITY
+function loadAdminUsersBar() {
+  if (!isAdminMode || !db) return;
+  const adminBar = document.getElementById('admin-users-bar');
+  if (!adminBar) return;
+
+  if (adminUsersListenerRef) adminUsersListenerRef.off();
+  
+  adminUsersListenerRef = db.ref('users');
+  adminUsersListenerRef.on('value', (snapshot) => {
+    const users = snapshot.val();
+    if (!users) return;
+
+    adminUsersCache = users;
+    adminBar.innerHTML = ''; // Clear current bar
+    
+    // Add "Myself" explicitly
+    const selfAvatar = createAdminAvatar(currentUid, { name: 'Admin (Me)', email: ADMIN_EMAIL });
+    selfAvatar.classList.add('admin-self-avatar');
+    if (!viewingUid) selfAvatar.classList.add('viewing-active');
+    selfAvatar.addEventListener('click', () => switchToUserView(null));
+    adminBar.appendChild(selfAvatar);
+
+    // Render other users
+    Object.keys(users).forEach(uid => {
+      if (uid === currentUid) return;
+      const profile = users[uid].profile || {};
+      const el = createAdminAvatar(uid, profile);
+      if (viewingUid === uid) el.classList.add('viewing-active');
+      el.addEventListener('click', () => switchToUserView(uid));
+      adminBar.appendChild(el);
+    });
+  });
+}
+
+function createAdminAvatar(uid, profile) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'admin-user-avatar';
+  wrapper.dataset.uid = uid;
+
+  const photoStr = profile.photo;
+  let innerHtml = '';
+
+  if (photoStr && photoStr.trim() !== '') {
+    if (photoStr.startsWith('custom:')) {
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr.replace('custom:', '')}" />`;
+    } else if (photoStr.includes(':')) {
+      const emoji = photoStr.split(':')[1];
+      innerHtml = `<div class="avatar-emoji">${emoji}</div>`;
+      wrapper.classList.add('preset-' + photoStr.split(':')[0]);
+    } else {
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr}" />`;
+    }
+  } else {
+    innerHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+  }
+
+  const tooltipHtml = `
+    <div class="tooltip">
+      <div class="tt-name">${profile.name || 'Unknown User'}</div>
+      <div class="tt-email">${profile.email || uid}</div>
+    </div>
+  `;
+
+  wrapper.innerHTML = innerHtml + tooltipHtml;
+  return wrapper;
+}
+
+function switchToUserView(uid) {
+  if (!isAdminMode) return;
+  viewingUid = uid;
+  
+  // Update active styling in admin bar
+  document.querySelectorAll('.admin-user-avatar').forEach(el => {
+    if (el.dataset.uid === uid || (!uid && el.classList.contains('admin-self-avatar'))) {
+      el.classList.add('viewing-active');
+    } else {
+      el.classList.remove('viewing-active');
+    }
+  });
+
+  // Re-setup the dashboard data stream for the target user
+  // This will cleanup existing listeners and start new ones targeting viewingUid
+  setupDashboard({ uid: uid || currentUid });
+  
+  // Re-render the history UI manually to apply the admin viewing banner
+  const viewingBanner = document.getElementById('admin-viewing-banner');
+  if (uid && adminUsersCache[uid]) {
+    const profile = adminUsersCache[uid].profile || {};
+    const name = profile.name || 'User';
+    document.getElementById('sync-header-title').textContent = `${name}'s Clipboard`;
+    document.getElementById('sync-header-subtitle').textContent = `Viewing clipboard data for ${profile.email || uid}`;
+    if (viewingBanner) viewingBanner.style.display = 'flex';
+  } else {
+    document.getElementById('sync-header-title').textContent = 'Clipboard Sync';
+    document.getElementById('sync-header-subtitle').textContent = 'Synchronize text and images across your desktop and mobile devices.';
+    if (viewingBanner) viewingBanner.style.display = 'none';
+  }
+}
+
 
 // DASHBOARD SETUP & REALTIME SYNC LOGIC
 function setupDashboard(user) {

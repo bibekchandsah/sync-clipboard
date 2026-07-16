@@ -19,7 +19,7 @@
       "transparent": false,
       "resizable": true,
       "alwaysOnTop": false,
-      "icon": "/resources/icons/trayIcon.png",
+      "icon": "/resources/icons/logo.png",
       "singleInstance": true,
       "enableInspector": true,
       "openInspectorOnStartup": true,

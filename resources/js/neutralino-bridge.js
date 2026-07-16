@@ -431,7 +431,7 @@
         );
 
         const tray = {
-          icon: '/resources/icons/trayIcon.png',
+          icon: '/resources/icons/logo.png',
           menuItems: menuItems
         };
         await Neutralino.os.setTray(tray);
@@ -464,8 +464,8 @@
     
     setAutoStart: async (enable) => {
       if (isWebMode) return;
-      const exeName = (window.NL_BINARY || 'sync-clipboard') + '-win_x64.exe';
-      const exePath = window.NL_PATH + '\\' + exeName;
+      // window.NL_ARGS[0] contains the absolute path to the running executable
+      const exePath = window.NL_ARGS[0];
       
       if (enable) {
         try {

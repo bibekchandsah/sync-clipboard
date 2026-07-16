@@ -1,6 +1,8 @@
 Get-Process -Name "electron" -ErrorAction SilentlyContinue | Stop-Process -Force; npm start
 
+npm run neu:run
 npm run neu:build
+npx --yes http-server resources -p 8081 -o -c-1
 
 taskkill /f /im "sync-clipboard-win_x64.exe"; taskkill /f /im "neutralino-win_x64.exe";
 
