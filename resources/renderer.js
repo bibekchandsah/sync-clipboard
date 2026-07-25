@@ -1233,9 +1233,9 @@ function setupDashboard(user) {
   document.getElementById('profile-email-readonly').value = user.email || '';
   document.getElementById('profile-uid-readonly').value = user.uid;
 
-  // Sync profile email and name to DB for admin and peer user directory
-  if (db && user && user.email) {
-    const pRef = db.ref('users/' + user.uid + '/profile');
+  // Sync profile email and name to DB for admin and peer user directory (only for current account)
+  if (db && user && user.email && user.uid === currentUid) {
+    const pRef = db.ref('users/' + currentUid + '/profile');
     pRef.child('email').set(user.email);
     pRef.child('name').once('value', (snap) => {
       if (!snap.exists() || !snap.val()) {
@@ -1270,21 +1270,28 @@ function setupDashboard(user) {
     }
   });
 
-  // Register this device in Firebase; stays registered when app is offline
-  const deviceRef = db.ref('users/' + user.uid + '/devices/' + deviceId);
-  window.api.readConfig().then(config => {
-    const customName = config.deviceName || 'Desktop (' + navigator.platform + ')';
-    deviceModel = customName;
-    deviceRef.set({
-      id: deviceId,
-      lastActive: firebase.database.ServerValue.TIMESTAMP,
-      model: customName,
-      platform: 'Desktop'
-    }).catch(err => {
-      showToast('Device registry failed: ' + err.message, 'error');
-      console.error('Device registry error:', err);
+  // Register this device in Firebase ONLY under currentUid
+  if (currentUid && db) {
+    const deviceRef = db.ref('users/' + currentUid + '/devices/' + deviceId);
+    window.api.readConfig().then(config => {
+      const customName = config.deviceName || 'Desktop (' + navigator.platform + ')';
+      deviceModel = customName;
+      deviceRef.set({
+        id: deviceId,
+        lastActive: firebase.database.ServerValue.TIMESTAMP,
+        model: customName,
+        platform: 'Desktop'
+      }).catch(err => {
+        showToast('Device registry failed: ' + err.message, 'error');
+        console.error('Device registry error:', err);
+      });
     });
-  });
+
+    // Clean up any stale admin device entry from target user's devices list when viewing someone else
+    if (user && user.uid && user.uid !== currentUid) {
+      db.ref('users/' + user.uid + '/devices/' + deviceId).remove().catch(() => {});
+    }
+  }
   
   // Heartbeat — keep lastActive fresh every 60 s while app is open
   const heartbeatInterval = setInterval(() => {
