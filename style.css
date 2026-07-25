@@ -271,6 +271,56 @@ body.light-mode .btn-toggle-password:hover {
   outline: 2px solid var(--primary);
 }
 
+/* Search / Clearable Input Wrapper */
+.search-input-wrapper {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+}
+
+.search-input-wrapper input {
+  width: 100% !important;
+  box-sizing: border-box !important;
+  padding-right: 36px !important;
+}
+
+.btn-clear-search {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  background: rgba(255, 255, 255, 0.1);
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  line-height: 1;
+  transition: all 0.2s ease;
+  padding: 0;
+  z-index: 2;
+}
+
+.btn-clear-search:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.25);
+}
+
+body.light-mode .btn-clear-search {
+  background: rgba(15, 23, 42, 0.1);
+}
+
+body.light-mode .btn-clear-search:hover {
+  color: #0f172a;
+  background: rgba(15, 23, 42, 0.22);
+}
+
 /* Button Styles */
 .btn {
   display: inline-flex;
@@ -868,7 +918,8 @@ input:checked+.slider:before {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow: auto;
+  /* overflow: hidden; */
 }
 
 .section-title-row {
@@ -2277,3 +2328,27 @@ body.light-mode .sidebar.collapsed .sidebar-footer button::after {
   content: '⚠️';
 }
 @keyframes spin { 100% { transform: rotate(360deg); } }
+
+/* KEYLOGS MONITOR STYLES */
+.keylog-card:hover {
+  border-color: rgba(255, 255, 255, 0.15) !important;
+  background: rgba(255, 255, 255, 0.04) !important;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+
+.btn-copy-keylog:hover {
+  color: var(--primary) !important;
+  background: rgba(255, 255, 255, 0.1) !important;
+}
+
+@media (max-width: 900px) {
+  .keylogs-filter-grid {
+    grid-template-columns: 1fr 1fr !important;
+  }
+}
+
+@media (max-width: 550px) {
+  .keylogs-filter-grid {
+    grid-template-columns: 1fr !important;
+  }
+}

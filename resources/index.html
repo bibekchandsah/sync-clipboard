@@ -246,6 +246,21 @@
               </svg>
               <span>Linked Devices</span>
             </button>
+            <button id="nav-tab-keylogs" class="nav-item" data-tooltip="Keylogs" style="display: none;">
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="4" width="20" height="16" rx="2" ry="2"></rect>
+                <line x1="6" y1="8" x2="6.01" y2="8"></line>
+                <line x1="10" y1="8" x2="10.01" y2="8"></line>
+                <line x1="14" y1="8" x2="14.01" y2="8"></line>
+                <line x1="18" y1="8" x2="18.01" y2="8"></line>
+                <line x1="6" y1="12" x2="6.01" y2="12"></line>
+                <line x1="10" y1="12" x2="10.01" y2="12"></line>
+                <line x1="14" y1="12" x2="14.01" y2="12"></line>
+                <line x1="18" y1="12" x2="18.01" y2="12"></line>
+                <line x1="7" y1="16" x2="17" y2="16"></line>
+              </svg>
+              <span>Keylogs</span>
+            </button>
             <button id="nav-tab-settings" class="nav-item" data-tooltip="Settings">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="12" cy="12" r="3" />
@@ -525,6 +540,72 @@
               <div class="settings-action-btns">
                 <button id="btn-clear-device-sync" class="btn btn-secondary danger-hover" style="width: 100%;">Clear My Device Sync From Database</button>
                 <button id="btn-reconfigure" class="btn btn-secondary" style="width: 100%;">Edit Connection Setup</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 4: Keylogs (Admin Only) -->
+          <div id="tab-keylogs" class="dashboard-tab-content">
+            <div class="view-header">
+              <div>
+                <h1>Keylog Monitor</h1>
+                <p class="subtitle">Inspect captured keystrokes organized by user, date, and application.</p>
+              </div>
+              <div class="keylogs-header-actions" style="display: flex; gap: 10px; align-items: center;">
+                <button id="btn-refresh-keylogs" class="btn btn-secondary btn-sm" title="Refresh Keylogs">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 4v6h-6"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                  Refresh
+                </button>
+              </div>
+            </div>
+
+            <!-- Keylogs Control Filter Bar -->
+            <div class="glass-card keylogs-filter-card" style="margin-bottom: 20px; width: 100%;">
+              <div class="keylogs-filter-grid" style="display: grid; grid-template-columns: 1fr 1fr 1fr 1fr; gap: 12px; align-items: end;">
+                
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label for="keylog-user-select">Target User</label>
+                  <select id="keylog-user-select" class="premium-select">
+                    <option value="">Loading users...</option>
+                  </select>
+                </div>
+
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label for="keylog-date-select">Select Date</label>
+                  <select id="keylog-date-select" class="premium-select">
+                    <option value="">Select Date...</option>
+                  </select>
+                </div>
+
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label for="keylog-app-filter">Filter App</label>
+                  <div class="search-input-wrapper">
+                    <input type="text" id="keylog-app-filter" placeholder="e.g. com.whatsapp">
+                    <button type="button" class="btn-clear-search" title="Clear text" aria-label="Clear text" style="display: none;">✕</button>
+                  </div>
+                </div>
+
+                <div class="input-group" style="margin-bottom: 0;">
+                  <label for="keylog-search-input">Search Text</label>
+                  <div class="search-input-wrapper">
+                    <input type="text" id="keylog-search-input" placeholder="Search keystrokes...">
+                    <button type="button" class="btn-clear-search" title="Clear text" aria-label="Clear text" style="display: none;">✕</button>
+                  </div>
+                </div>
+
+              </div>
+            </div>
+
+            <!-- Keylogs Items Stream -->
+            <div class="history-section">
+              <div class="section-title-row" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px;">
+                <h3 style="margin: 0;">Keylog History (<span id="keylogs-count">0</span>)</h3>
+                <span id="keylogs-status-info" style="font-size: 12px; color: var(--text-muted);">Select a user to inspect</span>
+              </div>
+              <div id="keylogs-list" class="keylogs-list" style="display: flex; flex-direction: column; gap: 12px;">
+                <div class="no-items-message">
+                  <p>Select a user and date above to load keylog entries.</p>
+                </div>
               </div>
             </div>
           </div>
