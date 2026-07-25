@@ -5,7 +5,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta http-equiv="Content-Security-Policy"
-    content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src https://*.firebaseio.com wss://*.firebaseio.com https://*.googleapis.com;">
+    content="default-src 'self'; script-src 'self' 'unsafe-inline' https://*.firebaseio.com https://*.firebaseapp.com https://*.googleapis.com https://apis.google.com; worker-src 'self' blob:; child-src 'self' blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://*.firebaseio.com wss://*.firebaseio.com https://*.googleapis.com ws://127.0.0.1:* http://127.0.0.1:* ws://localhost:* http://localhost:*;">
   <title>LetsSyncs Clipboard</title>
   <!-- Google Fonts -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,11 +15,30 @@
     rel="stylesheet">
   <!-- CSS -->
   <link rel="stylesheet" href="style.css">
+  
+  <!-- Favicons -->
+  <link rel="apple-touch-icon" sizes="57x57" href="favicon/apple-icon-57x57.png">
+  <link rel="apple-touch-icon" sizes="60x60" href="favicon/apple-icon-60x60.png">
+  <link rel="apple-touch-icon" sizes="72x72" href="favicon/apple-icon-72x72.png">
+  <link rel="apple-touch-icon" sizes="76x76" href="favicon/apple-icon-76x76.png">
+  <link rel="apple-touch-icon" sizes="114x114" href="favicon/apple-icon-114x114.png">
+  <link rel="apple-touch-icon" sizes="120x120" href="favicon/apple-icon-120x120.png">
+  <link rel="apple-touch-icon" sizes="144x144" href="favicon/apple-icon-144x144.png">
+  <link rel="apple-touch-icon" sizes="152x152" href="favicon/apple-icon-152x152.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="favicon/apple-icon-180x180.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="favicon/android-icon-192x192.png">
+  <link rel="icon" type="image/png" sizes="32x32" href="favicon/favicon-32x32.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="favicon/favicon-96x96.png">
+  <link rel="icon" type="image/png" sizes="16x16" href="favicon/favicon-16x16.png">
+  <link rel="manifest" href="favicon/manifest.json">
+  <meta name="msapplication-TileColor" content="#ffffff">
+  <meta name="msapplication-TileImage" content="favicon/ms-icon-144x144.png">
+  <meta name="theme-color" content="#ffffff">
 </head>
 
 <body>
   <!-- Custom Title Bar for Frameless Window -->
-  <div class="title-bar">
+  <div class="title-bar" id="app-title-bar">
     <div class="logo-area">
       <span class="logo-dot"></span>
       <span class="title-text">LetsSyncs Clipboard</span>
@@ -102,8 +121,23 @@
             <input type="email" id="login-email" required placeholder="name@example.com">
           </div>
           <div class="input-group">
-            <label for="login-password">Password</label>
-            <input type="password" id="login-password" required placeholder="••••••••">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+              <label for="login-password" style="margin-bottom: 0;">Password</label>
+              <a href="#" id="link-forgot-password" style="font-size: 12px; color: var(--primary); text-decoration: none; font-weight: 500; transition: opacity 0.2s ease;">Forgot password?</a>
+            </div>
+            <div class="password-input-wrapper">
+              <input type="password" id="login-password" required placeholder="••••••••">
+              <button type="button" class="btn-toggle-password" id="toggle-login-password" title="Show password" aria-label="Toggle password visibility">
+                <svg class="eye-icon eye-open" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <svg class="eye-icon eye-closed" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                  <line x1="1" y1="1" x2="23" y2="23"></line>
+                </svg>
+              </button>
+            </div>
           </div>
           <button type="submit" class="btn btn-primary">Sign In</button>
         </form>
@@ -120,9 +154,49 @@
           </div>
           <div class="input-group">
             <label for="reg-password">Password</label>
-            <input type="password" id="reg-password" required placeholder="At least 6 characters">
+            <div class="password-input-wrapper">
+              <input type="password" id="reg-password" required placeholder="At least 6 characters">
+              <button type="button" class="btn-toggle-password" id="toggle-reg-password" title="Show password" aria-label="Toggle password visibility">
+                <svg class="eye-icon eye-open" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <svg class="eye-icon eye-closed" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="display: none;">
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                  <line x1="1" y1="1" x2="23" y2="23"></line>
+                </svg>
+              </button>
+            </div>
           </div>
           <button type="submit" class="btn btn-primary">Create Account</button>
+        </form>
+
+        <!-- Forgot Password Form -->
+        <form id="form-forgot" class="auth-form">
+          <div class="reset-info-box" style="margin-bottom: 16px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--glass-border); border-radius: 10px; padding: 14px 16px;">
+            <h4 style="margin: 0 0 6px 0; font-size: 14px; color: var(--text-main); font-weight: 600;">Reset Password</h4>
+            <p class="subtitle" style="margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-muted);">
+              Enter your email address and we'll send you a password reset link.
+            </p>
+          </div>
+
+          <div id="forgot-success-banner" class="forgot-success-banner" style="display: none; background: rgba(34, 197, 94, 0.12); border: 1px solid rgba(34, 197, 94, 0.3); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13px; color: #4ade80; line-height: 1.5;">
+            <div style="font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 6px;">
+              <span>✉️</span> Reset link sent!
+            </div>
+            <div>Password reset email has been sent. Please check your inbox and <strong>Spam / Junk folder</strong>.</div>
+          </div>
+
+          <div class="input-group">
+            <label for="forgot-email">Email Address</label>
+            <input type="email" id="forgot-email" required placeholder="name@example.com">
+          </div>
+
+          <button type="submit" id="btn-submit-forgot" class="btn btn-primary" style="margin-top: 8px;">Send Reset Link</button>
+          
+          <div style="text-align: center; margin-top: 16px;">
+            <a href="#" id="link-back-to-login" class="link-back-login" style="font-size: 13px; color: var(--primary); text-decoration: none; font-weight: 500;">← Back to Sign In</a>
+          </div>
         </form>
 
         <div class="auth-footer">
@@ -137,31 +211,34 @@
         <!-- Sidebar Navigation -->
         <div class="sidebar">
           <div class="sidebar-header">
-            <div class="app-icon">
-              <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" stroke="currentColor"
-                  stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-                <rect x="8" y="2" width="8" height="4" rx="1" fill="currentColor" stroke="currentColor" stroke-width="2"
-                  stroke-linejoin="round" />
-              </svg>
+            <div class="header-logo-group">
+              <div class="app-icon">
+                <img src="icons/logo.png" alt="App Logo" style="width: 34px; height: 34px; object-fit: contain; border-radius: 9px;">
+              </div>
+              <h3 class="logo-title">LetsSyncs</h3>
             </div>
-            <h3>LetsSyncs</h3>
+            <button id="btn-toggle-sidebar" class="btn-toggle-sidebar" title="Collapse Sidebar">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <line x1="19" y1="12" x2="5" y2="12"></line>
+                <polyline points="12 19 5 12 12 5"></polyline>
+              </svg>
+            </button>
           </div>
           <nav class="sidebar-menu">
-            <button id="nav-tab-sync" class="nav-item active">
+            <button id="nav-tab-sync" class="nav-item active" data-tooltip="Clipboard Sync">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
               </svg>
               <span>Clipboard Sync</span>
             </button>
-            <button id="nav-tab-profile" class="nav-item">
+            <button id="nav-tab-profile" class="nav-item" data-tooltip="My Profile">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
                 <circle cx="12" cy="7" r="4" />
               </svg>
               <span>My Profile</span>
             </button>
-            <button id="nav-tab-devices" class="nav-item">
+            <button id="nav-tab-devices" class="nav-item" data-tooltip="Linked Devices">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <rect x="2" y="3" width="20" height="14" rx="2" ry="2"/>
                 <line x1="8" y1="21" x2="16" y2="21"/>
@@ -169,7 +246,7 @@
               </svg>
               <span>Linked Devices</span>
             </button>
-            <button id="nav-tab-settings" class="nav-item">
+            <button id="nav-tab-settings" class="nav-item" data-tooltip="Settings">
               <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="12" cy="12" r="3" />
                 <path
@@ -179,7 +256,7 @@
             </button>
           </nav>
           <div class="sidebar-footer">
-            <button id="btn-logout" class="btn btn-secondary">
+            <button id="btn-logout" class="btn btn-secondary" data-tooltip="Sign Out">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
                 <polyline points="16 17 21 12 16 7" />
@@ -196,13 +273,28 @@
           <div id="tab-sync" class="dashboard-tab-content active">
             <div class="view-header">
               <div>
-                <h1>Clipboard Sync</h1>
-                <p class="subtitle">Synchronize text and images across your desktop and mobile devices.</p>
+                <h1 id="sync-header-title">Clipboard Sync</h1>
+                <p class="subtitle" id="sync-header-subtitle">Synchronize text and images across your desktop and mobile devices.</p>
               </div>
               <div id="sync-status" class="status-badge connected">
                 <span class="status-dot"></span>
                 <span class="status-text">Connected</span>
+                <button id="btn-reconnect" class="btn-reconnect-status" title="Reconnect to Firebase">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M23 4v6h-6"></path>
+                    <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+                  </svg>
+                </button>
               </div>
+            </div>
+
+            <!-- Admin Users Bar (Hidden by default) -->
+            <div id="admin-users-bar" class="admin-users-bar" style="display: none;"></div>
+
+            <!-- Admin Viewing Banner (Hidden by default) -->
+            <div id="admin-viewing-banner" class="viewing-banner" style="display: none;">
+              <span class="viewing-text">You are viewing another user's clipboard history. Actions are restricted.</span>
+              <button class="btn btn-primary btn-sm" onclick="switchToUserView(null)">Back to My Clipboard</button>
             </div>
 
 
@@ -412,6 +504,20 @@
                     <span class="slider round"></span>
                   </label>
                 </div>
+                <div class="divider"></div>
+                <div class="toggle-item">
+                  <div class="toggle-info">
+                    <h4>Theme Mode</h4>
+                    <p class="toggle-desc">Customize the appearance of the application window.</p>
+                  </div>
+                  <div class="theme-select-container">
+                    <select id="select-theme" class="premium-select">
+                      <option value="system">System Default</option>
+                      <option value="dark">Dark Mode</option>
+                      <option value="light">Light Mode</option>
+                    </select>
+                  </div>
+                </div>
               </div>
 
               <div class="divider"></div>
@@ -447,6 +553,8 @@
     </div>
   </div>
 
+  <!-- Neutralino Client Bridge -->
+  <script src="js/neutralino-bridge.js"></script>
   <!-- Firebase SDK (local copies from node_modules, no CDN required) -->
   <script src="lib/firebase-app-compat.js"></script>
   <script src="lib/firebase-auth-compat.js"></script>

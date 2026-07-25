@@ -161,23 +161,35 @@ function switchDashboardTab(tabKey) {
   });
 }
 
-// Auth Tabs switching (Login/Signup)
+// Auth Tabs switching (Login/Signup/Forgot)
 function switchAuthTab(tab) {
   const tabLogin = document.getElementById('auth-tab-login');
   const tabRegister = document.getElementById('auth-tab-register');
   const formLogin = document.getElementById('form-login');
   const formRegister = document.getElementById('form-register');
+  const formForgot = document.getElementById('form-forgot');
+  const authTabs = document.querySelector('.auth-tabs');
+
+  if (authTabs) authTabs.style.display = (tab === 'forgot') ? 'none' : 'flex';
 
   if (tab === 'login') {
     tabLogin.classList.add('active');
     tabRegister.classList.remove('active');
     formLogin.classList.add('active');
     formRegister.classList.remove('active');
-  } else {
+    if (formForgot) formForgot.classList.remove('active');
+  } else if (tab === 'register') {
     tabLogin.classList.remove('active');
     tabRegister.classList.add('active');
     formLogin.classList.remove('active');
     formRegister.classList.add('active');
+    if (formForgot) formForgot.classList.remove('active');
+  } else if (tab === 'forgot') {
+    tabLogin.classList.remove('active');
+    tabRegister.classList.remove('active');
+    formLogin.classList.remove('active');
+    formRegister.classList.remove('active');
+    if (formForgot) formForgot.classList.add('active');
   }
 }
 
@@ -529,6 +541,30 @@ document.getElementById('btn-reconfigure').addEventListener('click', () => {
   showScreen('firebase');
 });
 
+// Password Visibility Toggles
+document.querySelectorAll('.btn-toggle-password').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const wrapper = btn.closest('.password-input-wrapper');
+    if (!wrapper) return;
+    const input = wrapper.querySelector('input');
+    const eyeOpen = btn.querySelector('.eye-open');
+    const eyeClosed = btn.querySelector('.eye-closed');
+
+    if (input.type === 'password') {
+      input.type = 'text';
+      if (eyeOpen) eyeOpen.style.display = 'none';
+      if (eyeClosed) eyeClosed.style.display = 'block';
+      btn.setAttribute('title', 'Hide password');
+    } else {
+      input.type = 'password';
+      if (eyeOpen) eyeOpen.style.display = 'block';
+      if (eyeClosed) eyeClosed.style.display = 'none';
+      btn.setAttribute('title', 'Show password');
+    }
+  });
+});
+
 // AUTHENTICATION HANDLERS
 // Login form
 document.getElementById('form-login').addEventListener('submit', (e) => {
@@ -598,6 +634,35 @@ document.getElementById('form-register').addEventListener('submit', (e) => {
       });
       showToast('Registration successful', 'success');
       
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    })
+    .catch(err => {
+      showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    });
+});
+
+// Forgot Password form submit
+document.getElementById('form-forgot').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const email = document.getElementById('forgot-email').value.trim();
+  if (!email) {
+    showToast('Please enter your email address', 'error');
+    return;
+  }
+
+  const btn = document.getElementById('btn-submit-forgot');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Sending Reset Link...`;
+  btn.disabled = true;
+
+  auth.sendPasswordResetEmail(email)
+    .then(() => {
+      const banner = document.getElementById('forgot-success-banner');
+      if (banner) banner.style.display = 'block';
+      showToast('Password reset email sent! Please check your inbox and SPAM folder.', 'success');
       btn.innerHTML = originalText;
       btn.disabled = false;
     })
@@ -710,6 +775,16 @@ document.getElementById('form-profile').addEventListener('submit', async (e) => 
 });
 
 // ADMIN FUNCTIONALITY
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
 function loadAdminUsersBar() {
   if (!isAdminMode || !db) return;
   const adminBar = document.getElementById('admin-users-bar');
@@ -726,7 +801,12 @@ function loadAdminUsersBar() {
     adminBar.innerHTML = ''; // Clear current bar
     
     // Add "Myself" explicitly
-    const selfAvatar = createAdminAvatar(currentUid, { name: 'Admin (Me)', email: ADMIN_EMAIL });
+    const selfProfile = (users[currentUid] && users[currentUid].profile) ? users[currentUid].profile : {};
+    const selfAvatar = createAdminAvatar(currentUid, {
+      name: selfProfile.name || (auth && auth.currentUser && auth.currentUser.displayName) || 'Admin (Me)',
+      email: selfProfile.email || ADMIN_EMAIL,
+      photo: selfProfile.photo
+    });
     selfAvatar.classList.add('admin-self-avatar');
     if (!viewingUid) selfAvatar.classList.add('viewing-active');
     selfAvatar.addEventListener('click', () => switchToUserView(null));
@@ -754,22 +834,25 @@ function createAdminAvatar(uid, profile) {
 
   if (photoStr && photoStr.trim() !== '') {
     if (photoStr.startsWith('custom:')) {
-      innerHtml = `<img src="data:image/jpeg;base64,${photoStr.replace('custom:', '')}" />`;
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr.replace('custom:', '')}" alt="Avatar" />`;
     } else if (photoStr.includes(':')) {
       const emoji = photoStr.split(':')[1];
       innerHtml = `<div class="avatar-emoji">${emoji}</div>`;
       wrapper.classList.add('preset-' + photoStr.split(':')[0]);
     } else {
-      innerHtml = `<img src="data:image/jpeg;base64,${photoStr}" />`;
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr}" alt="Avatar" />`;
     }
   } else {
-    innerHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+    innerHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
   }
+
+  const displayName = profile.name || (profile.email ? profile.email.split('@')[0] : (uid === currentUid ? 'Admin (Me)' : 'User'));
+  const displayEmail = profile.email || (uid === currentUid ? ADMIN_EMAIL : uid);
 
   const tooltipHtml = `
     <div class="tooltip">
-      <div class="tt-name">${profile.name || 'Unknown User'}</div>
-      <div class="tt-email">${profile.email || uid}</div>
+      <div class="tt-name">${escapeHtml(displayName)}</div>
+      <div class="tt-email">${escapeHtml(displayEmail)}</div>
     </div>
   `;
 
@@ -820,6 +903,18 @@ function setupDashboard(user) {
   document.getElementById('profile-name').value = user.displayName || '';
   document.getElementById('profile-email-readonly').value = user.email || '';
   document.getElementById('profile-uid-readonly').value = user.uid;
+
+  // Sync profile email and name to DB for admin and peer user directory
+  if (db && user && user.email) {
+    const pRef = db.ref('users/' + user.uid + '/profile');
+    pRef.child('email').set(user.email);
+    pRef.child('name').once('value', (snap) => {
+      if (!snap.exists() || !snap.val()) {
+        const defaultName = user.displayName || user.email.split('@')[0];
+        pRef.child('name').set(defaultName);
+      }
+    });
+  }
 
   // Track status connection state
   const statusBadge = document.getElementById('sync-status');
@@ -1677,6 +1772,28 @@ window.addEventListener('DOMContentLoaded', () => {
 
   document.getElementById('auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
   document.getElementById('auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+  const linkForgot = document.getElementById('link-forgot-password');
+  if (linkForgot) {
+    linkForgot.addEventListener('click', (e) => {
+      e.preventDefault();
+      const loginEmail = document.getElementById('login-email').value.trim();
+      if (loginEmail) {
+        document.getElementById('forgot-email').value = loginEmail;
+      }
+      const banner = document.getElementById('forgot-success-banner');
+      if (banner) banner.style.display = 'none';
+      switchAuthTab('forgot');
+    });
+  }
+
+  const linkBackLogin = document.getElementById('link-back-to-login');
+  if (linkBackLogin) {
+    linkBackLogin.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchAuthTab('login');
+    });
+  }
 
   // Preset Avatar Creator event listeners
   const presetCircles = document.querySelectorAll('.preset-circle');

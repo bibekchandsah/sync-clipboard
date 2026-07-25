@@ -6,6 +6,13 @@ npx --yes http-server resources -p 8081 -o -c-1
 
 taskkill /f /im "sync-clipboard-win_x64.exe"; taskkill /f /im "neutralino-win_x64.exe";
 
+https://developer.microsoft.com/en-us/microsoft-edge/webview2/
+download the "Evergreen Bootstrapper" from that page, run it
+
+You should put these two files together into a ZIP file and send it to them:
+📄 sync-clipboard-win_x64.exe (The actual application launcher)
+📦 resources.neu (This contains all your HTML, CSS, JavaScript, icons, and the .env file we created)
+(Note: They do not need the Mac or Linux files, nor do they need .storage or neutralinojs.log)
 
 echo "# sync-clipboard" >> README.md
 git init

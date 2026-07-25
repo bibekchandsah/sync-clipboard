@@ -1,17 +1,58 @@
+// Universal Web Fallback Setup
+if (typeof Neutralino === 'undefined') {
+  document.addEventListener('DOMContentLoaded', () => {
+    const titleBar = document.getElementById('app-title-bar');
+    if (titleBar) titleBar.style.display = 'none';
+    
+    const appContainer = document.querySelector('.app-container');
+    if (appContainer) {
+      appContainer.style.height = '100vh';
+      appContainer.style.borderRadius = '0';
+    }
+    
+    const sidebar = document.querySelector('.sidebar');
+    if (sidebar) {
+      sidebar.style.borderRadius = '0';
+      sidebar.style.paddingTop = '16px';
+    }
+  });
+}
+
 // Global App State
 let db = null;
 let auth = null;
 let currentUid = null;
 let deviceId = null;
-let localSettings = { autoSyncText: true, autoSyncImages: true };
+let deviceModel = 'Desktop';
+let localSettings = { autoSyncText: true, autoSyncImages: true, theme: 'system' };
 let historyListenerRef = null;
 let profileListenerRef = null;
 let devicesListenerRef = null;
 let devicesCache = {};
 let historyCache = {};
 let startTime = Date.now();
+let isInitialLoadComplete = false;
 const MAX_HISTORY_ITEMS = 50;
 let devicesRenderTimer = null;
+
+// Admin Mode State
+const ADMIN_EMAIL = 'bibekchandsah@gmail.com';
+let isAdminMode = false;
+let adminUsersCache = {};
+let viewingUid = null; // null = viewing own data, set to a UID when admin views another user
+let adminUsersListenerRef = null;
+
+// Resolve correct image MIME type dynamically
+function getBase64DataUrl(base64) {
+  const clean = base64.replace(/\s/g, '');
+  let mimeType = 'image/png';
+  if (clean.startsWith('/9j/')) {
+    mimeType = 'image/jpeg';
+  } else if (clean.startsWith('iVBORw0KGgo')) {
+    mimeType = 'image/png';
+  }
+  return `data:${mimeType};base64,` + clean;
+}
 
 // Lightweight string hash (djb2) — used to fingerprint base64 images
 // without keeping the full string in memory
@@ -120,23 +161,35 @@ function switchDashboardTab(tabKey) {
   });
 }
 
-// Auth Tabs switching (Login/Signup)
+// Auth Tabs switching (Login/Signup/Forgot)
 function switchAuthTab(tab) {
   const tabLogin = document.getElementById('auth-tab-login');
   const tabRegister = document.getElementById('auth-tab-register');
   const formLogin = document.getElementById('form-login');
   const formRegister = document.getElementById('form-register');
+  const formForgot = document.getElementById('form-forgot');
+  const authTabs = document.querySelector('.auth-tabs');
+
+  if (authTabs) authTabs.style.display = (tab === 'forgot') ? 'none' : 'flex';
 
   if (tab === 'login') {
     tabLogin.classList.add('active');
     tabRegister.classList.remove('active');
     formLogin.classList.add('active');
     formRegister.classList.remove('active');
-  } else {
+    if (formForgot) formForgot.classList.remove('active');
+  } else if (tab === 'register') {
     tabLogin.classList.remove('active');
     tabRegister.classList.add('active');
     formLogin.classList.remove('active');
     formRegister.classList.add('active');
+    if (formForgot) formForgot.classList.remove('active');
+  } else if (tab === 'forgot') {
+    tabLogin.classList.remove('active');
+    tabRegister.classList.remove('active');
+    formLogin.classList.remove('active');
+    formRegister.classList.remove('active');
+    if (formForgot) formForgot.classList.add('active');
   }
 }
 
@@ -172,6 +225,35 @@ function getOrCreateDeviceId(config) {
   return newId;
 }
 
+// Theme Mode Logic
+const systemThemeMedia = window.matchMedia('(prefers-color-scheme: dark)');
+
+function handleSystemThemeChange(e) {
+  if (localSettings.theme === 'system') {
+    if (e.matches) {
+      document.body.classList.remove('light-mode');
+    } else {
+      document.body.classList.add('light-mode');
+    }
+  }
+}
+systemThemeMedia.addEventListener('change', handleSystemThemeChange);
+
+function applyThemeMode(theme) {
+  if (theme === 'dark') {
+    document.body.classList.remove('light-mode');
+  } else if (theme === 'light') {
+    document.body.classList.add('light-mode');
+  } else {
+    // System default
+    if (systemThemeMedia.matches) {
+      document.body.classList.remove('light-mode');
+    } else {
+      document.body.classList.add('light-mode');
+    }
+  }
+}
+
 // Initialize Application
 async function initApp() {
   const config = await window.api.readConfig();
@@ -179,10 +261,18 @@ async function initApp() {
   
   // Set local settings
   if (config.settings) {
-    localSettings = config.settings;
+    localSettings = {
+      autoSyncText: config.settings.autoSyncText !== false,
+      autoSyncImages: config.settings.autoSyncImages !== false,
+      theme: config.settings.theme || 'system'
+    };
   }
   document.getElementById('toggle-sync-text').checked = localSettings.autoSyncText;
   document.getElementById('toggle-sync-image').checked = localSettings.autoSyncImages;
+  document.getElementById('select-theme').value = localSettings.theme;
+
+  // Apply startup theme
+  applyThemeMode(localSettings.theme);
 
   // Listen to Tray settings changes
   window.api.onSettingsChanged((newSettings) => {
@@ -206,8 +296,28 @@ async function initApp() {
     console.error('Failed to load autostart preference:', err);
   }
 
+  let envConfig = null;
+  try {
+    const envResponse = await fetch('/.env');
+    if (envResponse.ok) {
+      const envText = await envResponse.text();
+      const apiKeyMatch = envText.match(/API_KEY=(.+)/i);
+      const dbUrlMatch = envText.match(/DATABASE_URL=(.+)/i);
+      if (apiKeyMatch && dbUrlMatch) {
+        envConfig = {
+          apiKey: apiKeyMatch[1].trim(),
+          databaseURL: dbUrlMatch[1].trim()
+        };
+      }
+    }
+  } catch (e) {}
+
   if (!config.firebaseConfig) {
-    showScreen('firebase');
+    if (envConfig) {
+      initializeFirebase(envConfig);
+    } else {
+      showScreen('firebase');
+    }
   } else {
     initializeFirebase(config.firebaseConfig);
   }
@@ -312,19 +422,114 @@ function initFirebaseApp(firebaseConfig) {
   document.getElementById('display-project-id').textContent = firebaseConfig.projectId || 'N/A';
   document.getElementById('display-db-url').textContent = firebaseConfig.databaseURL;
 
+  // Global auto-login helper
+  let autoLoginRetryTimer = null;
+  async function attemptAutoLogin() {
+    if (autoLoginRetryTimer) {
+      clearTimeout(autoLoginRetryTimer);
+      autoLoginRetryTimer = null;
+    }
+    if (auth && auth.currentUser) return;
+
+    const config = await window.api.readConfig();
+    if (config.auth && config.auth.email && config.auth.password) {
+      console.log('Attempting auto-login...');
+      auth.signInWithEmailAndPassword(config.auth.email, config.auth.password)
+        .then(() => {
+          if (autoLoginRetryTimer) {
+            clearTimeout(autoLoginRetryTimer);
+            autoLoginRetryTimer = null;
+          }
+        })
+        .catch(err => {
+          console.error('Auto-login failed:', err);
+          const invalidCredCodes = [
+            'auth/invalid-credential',
+            'auth/invalid-email',
+            'auth/user-disabled',
+            'auth/user-not-found',
+            'auth/wrong-password'
+          ];
+          if (invalidCredCodes.includes(err.code)) {
+            // Delete invalid/expired credentials to prevent loop
+            delete config.auth;
+            window.api.writeConfig(config);
+            showScreen('auth');
+            showToast('Session expired. Please log in again.', 'error');
+          } else {
+            showToast('Connection failed. Retrying in background...', 'warning');
+            showScreen('auth');
+            // Schedule self-healing background auto-login retry
+            autoLoginRetryTimer = setTimeout(attemptAutoLogin, 15000);
+          }
+        });
+    } else {
+      showScreen('auth');
+    }
+  }
+
   // Attach auth state listener
-  auth.onAuthStateChanged((user) => {
+  auth.onAuthStateChanged(async (user) => {
     if (user) {
       currentUid = user.uid;
+      isAdminMode = (user.email === ADMIN_EMAIL);
+      viewingUid = null;
       showToast('Signed in as ' + (user.displayName || user.email), 'success');
       setupDashboard(user);
       showScreen('dashboard');
+
+      // Show admin UI if admin
+      if (isAdminMode) {
+        const adminBar = document.getElementById('admin-users-bar');
+        if (adminBar) adminBar.style.display = 'flex';
+        const adminNav = document.getElementById('nav-tab-admin');
+        if (adminNav) adminNav.style.display = '';
+        loadAdminUsersBar();
+      }
     } else {
       currentUid = null;
+      isAdminMode = false;
+      viewingUid = null;
       cleanupDashboard();
-      showScreen('auth');
+      // Hide admin UI
+      const adminBar = document.getElementById('admin-users-bar');
+      if (adminBar) adminBar.style.display = 'none';
+      const adminNav = document.getElementById('nav-tab-admin');
+      if (adminNav) adminNav.style.display = 'none';
+      attemptAutoLogin();
     }
   });
+
+  // Watch for network status changes to force reconnection immediately
+  window.addEventListener('online', () => {
+    console.log('Network online. Reconnecting database and auth...');
+    if (db) db.goOnline();
+    if (auth && !auth.currentUser) {
+      attemptAutoLogin();
+    }
+  });
+
+  // Start background worker keepalive to prevent WebView2 throttling when window is hidden
+  try {
+    const worker = new Worker('js/keepalive-worker.js');
+    worker.onmessage = () => {
+      // This wakes up the WebView2 event loop even if the window is occluded/hidden
+      console.log('Keep-alive ping from worker');
+      
+      // Ping native server to keep the IPC WebSocket connection alive
+      if (window.api && window.api.pingNativeServer) {
+        window.api.pingNativeServer();
+      }
+
+      const statusBadge = document.getElementById('sync-status');
+      if (db && statusBadge && statusBadge.classList.contains('disconnected')) {
+        console.log('Detected disconnected state in keep-alive. Reconnecting...');
+        db.goOnline();
+      }
+    };
+  } catch (e) {
+    console.error('Failed to initialize background keep-alive worker:', e);
+  }
 }
 
 // Redirect back to config if connection needs to be re-setup
@@ -336,6 +541,30 @@ document.getElementById('btn-reconfigure').addEventListener('click', () => {
   showScreen('firebase');
 });
 
+// Password Visibility Toggles
+document.querySelectorAll('.btn-toggle-password').forEach(btn => {
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    const wrapper = btn.closest('.password-input-wrapper');
+    if (!wrapper) return;
+    const input = wrapper.querySelector('input');
+    const eyeOpen = btn.querySelector('.eye-open');
+    const eyeClosed = btn.querySelector('.eye-closed');
+
+    if (input.type === 'password') {
+      input.type = 'text';
+      if (eyeOpen) eyeOpen.style.display = 'none';
+      if (eyeClosed) eyeClosed.style.display = 'block';
+      btn.setAttribute('title', 'Hide password');
+    } else {
+      input.type = 'password';
+      if (eyeOpen) eyeOpen.style.display = 'block';
+      if (eyeClosed) eyeClosed.style.display = 'none';
+      btn.setAttribute('title', 'Show password');
+    }
+  });
+});
+
 // AUTHENTICATION HANDLERS
 // Login form
 document.getElementById('form-login').addEventListener('submit', (e) => {
@@ -343,9 +572,29 @@ document.getElementById('form-login').addEventListener('submit', (e) => {
   const email = document.getElementById('login-email').value.trim();
   const password = document.getElementById('login-password').value;
 
+  const btn = e.target.querySelector('button[type="submit"]');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 50 50" style="width: 20px; height: 20px; vertical-align: middle; margin-right: 8px;"><style>@keyframes rotate { 100% { transform: rotate(360deg); } } @keyframes dash { 0% { stroke-dasharray: 1, 150; stroke-dashoffset: 0; } 50% { stroke-dasharray: 90, 150; stroke-dashoffset: -35; } 100% { stroke-dasharray: 90, 150; stroke-dashoffset: -124; } }</style><circle cx="25" cy="25" r="20" fill="none" stroke-width="5" style="stroke: currentColor; stroke-linecap: round; animation: dash 1.5s ease-in-out infinite;"></circle><circle cx="25" cy="25" r="20" fill="none" stroke-width="0" style="animation: rotate 2s linear infinite;"></circle></svg><span style="vertical-align: middle; display: inline-block; animation: rotate 2s linear infinite;">⟳</span> Signing in...`;
+  // Simplify spinner to use a CSS spinning icon since inline keyframes inside SVG can be clunky
+  btn.innerHTML = `<span style="display: inline-block; animation: spin 1s linear infinite; margin-right: 8px;">⟳</span> Signing in...`;
+  // Actually, let's use a nice SVG spinner with global CSS
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Signing in...`;
+  btn.disabled = true;
+
   auth.signInWithEmailAndPassword(email, password)
+    .then(async () => {
+      // Save credentials for auto-login on restart
+      const config = await window.api.readConfig();
+      config.auth = { email, password };
+      await window.api.writeConfig(config);
+      
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    })
     .catch(err => {
       showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     });
 });
 
@@ -361,8 +610,18 @@ document.getElementById('form-register').addEventListener('submit', (e) => {
     return;
   }
 
+  const btn = e.target.querySelector('button[type="submit"]');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Creating Account...`;
+  btn.disabled = true;
+
   auth.createUserWithEmailAndPassword(email, password)
     .then(async (userCredential) => {
+      // Save credentials for auto-login on restart
+      const config = await window.api.readConfig();
+      config.auth = { email, password };
+      await window.api.writeConfig(config);
+
       const user = userCredential.user;
       await user.updateProfile({ displayName: name });
       
@@ -374,16 +633,56 @@ document.getElementById('form-register').addEventListener('submit', (e) => {
         createdAt: Date.now()
       });
       showToast('Registration successful', 'success');
+      
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     })
     .catch(err => {
       showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    });
+});
+
+// Forgot Password form submit
+document.getElementById('form-forgot').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const email = document.getElementById('forgot-email').value.trim();
+  if (!email) {
+    showToast('Please enter your email address', 'error');
+    return;
+  }
+
+  const btn = document.getElementById('btn-submit-forgot');
+  const originalText = btn.innerHTML;
+  btn.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="width: 18px; height: 18px; vertical-align: middle; margin-right: 8px; animation: spin 1s linear infinite;"><line x1="12" y1="2" x2="12" y2="6"></line><line x1="12" y1="18" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.76" y2="7.76"></line><line x1="16.24" y1="16.24" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="6" y2="12"></line><line x1="18" y1="12" x2="22" y2="12"></line><line x1="4.93" y1="19.07" x2="7.76" y2="16.24"></line><line x1="16.24" y1="7.76" x2="19.07" y2="4.93"></line></svg> Sending Reset Link...`;
+  btn.disabled = true;
+
+  auth.sendPasswordResetEmail(email)
+    .then(() => {
+      const banner = document.getElementById('forgot-success-banner');
+      if (banner) banner.style.display = 'block';
+      showToast('Password reset email sent! Please check your inbox and SPAM folder.', 'success');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
+    })
+    .catch(err => {
+      showToast(err.message, 'error');
+      btn.innerHTML = originalText;
+      btn.disabled = false;
     });
 });
 
 // Sign Out
 document.getElementById('btn-logout').addEventListener('click', () => {
   auth.signOut()
-    .then(() => {
+    .then(async () => {
+      // Clear auto-login credentials on manual logout
+      const config = await window.api.readConfig();
+      if (config.auth) {
+        delete config.auth;
+        await window.api.writeConfig(config);
+      }
       showToast('Signed out', 'info');
     })
     .catch(err => {
@@ -400,8 +699,6 @@ let selectedPreset = 'sunset';
 let selectedEmoji = '🦊';
 
 // Per-session clipboard history cache to prevent duplicate syncs
-let ignoreNextText = null;
-let ignoreNextImageEvent = false;
 
 // Open File Picker on profile image click
 document.querySelector('.profile-avatar-wrapper').addEventListener('click', () => {
@@ -477,15 +774,147 @@ document.getElementById('form-profile').addEventListener('submit', async (e) => 
   }
 });
 
+// ADMIN FUNCTIONALITY
+function escapeHtml(str) {
+  if (!str) return '';
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
+}
+
+function loadAdminUsersBar() {
+  if (!isAdminMode || !db) return;
+  const adminBar = document.getElementById('admin-users-bar');
+  if (!adminBar) return;
+
+  if (adminUsersListenerRef) adminUsersListenerRef.off();
+  
+  adminUsersListenerRef = db.ref('users');
+  adminUsersListenerRef.on('value', (snapshot) => {
+    const users = snapshot.val();
+    if (!users) return;
+
+    adminUsersCache = users;
+    adminBar.innerHTML = ''; // Clear current bar
+    
+    // Add "Myself" explicitly
+    const selfProfile = (users[currentUid] && users[currentUid].profile) ? users[currentUid].profile : {};
+    const selfAvatar = createAdminAvatar(currentUid, {
+      name: selfProfile.name || (auth && auth.currentUser && auth.currentUser.displayName) || 'Admin (Me)',
+      email: selfProfile.email || ADMIN_EMAIL,
+      photo: selfProfile.photo
+    });
+    selfAvatar.classList.add('admin-self-avatar');
+    if (!viewingUid) selfAvatar.classList.add('viewing-active');
+    selfAvatar.addEventListener('click', () => switchToUserView(null));
+    adminBar.appendChild(selfAvatar);
+
+    // Render other users
+    Object.keys(users).forEach(uid => {
+      if (uid === currentUid) return;
+      const profile = users[uid].profile || {};
+      const el = createAdminAvatar(uid, profile);
+      if (viewingUid === uid) el.classList.add('viewing-active');
+      el.addEventListener('click', () => switchToUserView(uid));
+      adminBar.appendChild(el);
+    });
+  });
+}
+
+function createAdminAvatar(uid, profile) {
+  const wrapper = document.createElement('div');
+  wrapper.className = 'admin-user-avatar';
+  wrapper.dataset.uid = uid;
+
+  const photoStr = profile.photo;
+  let innerHtml = '';
+
+  if (photoStr && photoStr.trim() !== '') {
+    if (photoStr.startsWith('custom:')) {
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr.replace('custom:', '')}" alt="Avatar" />`;
+    } else if (photoStr.includes(':')) {
+      const emoji = photoStr.split(':')[1];
+      innerHtml = `<div class="avatar-emoji">${emoji}</div>`;
+      wrapper.classList.add('preset-' + photoStr.split(':')[0]);
+    } else {
+      innerHtml = `<img src="data:image/jpeg;base64,${photoStr}" alt="Avatar" />`;
+    }
+  } else {
+    innerHtml = `<svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+  }
+
+  const displayName = profile.name || (profile.email ? profile.email.split('@')[0] : (uid === currentUid ? 'Admin (Me)' : 'User'));
+  const displayEmail = profile.email || (uid === currentUid ? ADMIN_EMAIL : uid);
+
+  const tooltipHtml = `
+    <div class="tooltip">
+      <div class="tt-name">${escapeHtml(displayName)}</div>
+      <div class="tt-email">${escapeHtml(displayEmail)}</div>
+    </div>
+  `;
+
+  wrapper.innerHTML = innerHtml + tooltipHtml;
+  return wrapper;
+}
+
+function switchToUserView(uid) {
+  if (!isAdminMode) return;
+  viewingUid = uid;
+  
+  // Update active styling in admin bar
+  document.querySelectorAll('.admin-user-avatar').forEach(el => {
+    if (el.dataset.uid === uid || (!uid && el.classList.contains('admin-self-avatar'))) {
+      el.classList.add('viewing-active');
+    } else {
+      el.classList.remove('viewing-active');
+    }
+  });
+
+  // Re-setup the dashboard data stream for the target user
+  // This will cleanup existing listeners and start new ones targeting viewingUid
+  setupDashboard({ uid: uid || currentUid });
+  
+  // Re-render the history UI manually to apply the admin viewing banner
+  const viewingBanner = document.getElementById('admin-viewing-banner');
+  if (uid && adminUsersCache[uid]) {
+    const profile = adminUsersCache[uid].profile || {};
+    const name = profile.name || 'User';
+    document.getElementById('sync-header-title').textContent = `${name}'s Clipboard`;
+    document.getElementById('sync-header-subtitle').textContent = `Viewing clipboard data for ${profile.email || uid}`;
+    if (viewingBanner) viewingBanner.style.display = 'flex';
+  } else {
+    document.getElementById('sync-header-title').textContent = 'Clipboard Sync';
+    document.getElementById('sync-header-subtitle').textContent = 'Synchronize text and images across your desktop and mobile devices.';
+    if (viewingBanner) viewingBanner.style.display = 'none';
+  }
+}
+
+
 // DASHBOARD SETUP & REALTIME SYNC LOGIC
 function setupDashboard(user) {
   cleanupDashboard(); // Clear any existing dashboard listeners to prevent event duplication
   startTime = Date.now();
+  isInitialLoadComplete = false;
   
   // Set profile inputs
   document.getElementById('profile-name').value = user.displayName || '';
   document.getElementById('profile-email-readonly').value = user.email || '';
   document.getElementById('profile-uid-readonly').value = user.uid;
+
+  // Sync profile email and name to DB for admin and peer user directory
+  if (db && user && user.email) {
+    const pRef = db.ref('users/' + user.uid + '/profile');
+    pRef.child('email').set(user.email);
+    pRef.child('name').once('value', (snap) => {
+      if (!snap.exists() || !snap.val()) {
+        const defaultName = user.displayName || user.email.split('@')[0];
+        pRef.child('name').set(defaultName);
+      }
+    });
+  }
 
   // Track status connection state
   const statusBadge = document.getElementById('sync-status');
@@ -493,12 +922,22 @@ function setupDashboard(user) {
   
   const connectedRef = db.ref('.info/connected');
   connectedRef.on('value', (snap) => {
-    if (snap.val() === true) {
+    const isConnected = snap.val() === true;
+    if (isConnected) {
       statusBadge.className = 'status-badge connected';
       statusText.textContent = 'Connected';
     } else {
       statusBadge.className = 'status-badge disconnected';
       statusText.textContent = 'Disconnected';
+      // Force reconnect immediately when database reports disconnected state
+      if (db) {
+        console.warn('Firebase disconnected. Forcing reconnect...');
+        db.goOnline();
+      }
+    }
+    // Update system tray menu dynamically
+    if (window.api && window.api.setConnectedStatus) {
+      window.api.setConnectedStatus(isConnected);
     }
   });
 
@@ -506,6 +945,7 @@ function setupDashboard(user) {
   const deviceRef = db.ref('users/' + user.uid + '/devices/' + deviceId);
   window.api.readConfig().then(config => {
     const customName = config.deviceName || 'Desktop (' + navigator.platform + ')';
+    deviceModel = customName;
     deviceRef.set({
       id: deviceId,
       lastActive: firebase.database.ServerValue.TIMESTAMP,
@@ -521,7 +961,13 @@ function setupDashboard(user) {
   const heartbeatInterval = setInterval(() => {
     if (currentUid && db) {
       db.ref('users/' + currentUid + '/devices/' + deviceId + '/lastActive').set(firebase.database.ServerValue.TIMESTAMP)
-        .catch(err => console.error('Heartbeat sync failed:', err));
+        .catch(err => {
+          console.error('Heartbeat sync failed:', err);
+          if (db) {
+            console.warn('Forcing Firebase online in heartbeat...');
+            db.goOnline();
+          }
+        });
     } else {
       clearInterval(heartbeatInterval);
     }
@@ -593,44 +1039,54 @@ function setupDashboard(user) {
     console.error('Devices sync error:', error);
   });
 
-  // Clear UI history list initially
+  // Clear UI history list initially and show a premium loading indicator
   const listContainer = document.getElementById('history-list');
-  listContainer.innerHTML = '';
+  listContainer.innerHTML = `
+    <div class="loading-message" id="history-loading">
+      <div class="loading-spinner"></div>
+      <span>Retrieving clipboard history...</span>
+    </div>
+  `;
   historyCache = {};
 
   // Setup Clipboard Realtime Listeners
   // Listen for remote clipboard additions
   historyListenerRef = db.ref('users/' + user.uid + '/clipboard/history');
   
+  let hasItems = false;
+
   // Listen to child additions to sync clipboard
   historyListenerRef.on('child_added', (snapshot) => {
     const item = snapshot.val();
     const itemKey = snapshot.key;
-    
-    // Store in global cache (lightweight — images use hash, not full base64)
-    cacheItem(itemKey, item);
+    hasItems = true;
+
+    // Remove loading indicator on first item
+    const loadingEl = document.getElementById('history-loading');
+    if (loadingEl) loadingEl.remove();
 
     // Remove "no items" message
     const noItems = listContainer.querySelector('.no-items-message');
     if (noItems) noItems.remove();
 
+    // Store in global cache (lightweight — images use hash, not full base64)
+    cacheItem(itemKey, item);
+
     // Render in UI list
     addHistoryItemToUI(itemKey, item);
 
     // Sync to local clipboard ONLY if:
-    // 1. It is created after connection is established
+    // 1. Initial load has completed (not an old item)
     // 2. It was copied from ANOTHER device
-    if (item.timestamp > startTime && item.deviceId !== deviceId) {
+    if (isInitialLoadComplete && item.deviceId !== deviceId) {
       if (item.text && item.text.startsWith('base64_image:')) {
         if (localSettings.autoSyncImages) {
-          const rawBase64 = item.text.replace('base64_image:', '');
-          ignoreNextImageEvent = true; // Tell watcher to ignore the copy event we trigger ourselves
+          const rawBase64 = item.text.replace('base64_image:', '').replace(/\s/g, '');
           window.api.writeImage(rawBase64);
           showToast('Synced image copied to clipboard', 'success');
         }
       } else if (item.text) {
         if (localSettings.autoSyncText) {
-          ignoreNextText = item.text.trim(); // Tell watcher to ignore the copy event we trigger ourselves
           window.api.writeText(item.text);
           showToast('Synced text copied to clipboard', 'success');
         }
@@ -639,6 +1095,52 @@ function setupDashboard(user) {
   }, (error) => {
     showToast('Clipboard sync failed: ' + error.message, 'error');
     console.error('Clipboard sync error:', error);
+  });
+
+  // Handle empty state once initial sync finishes loading
+  historyListenerRef.once('value').then((snapshot) => {
+    // Remove loading indicator
+    const loadingEl = document.getElementById('history-loading');
+    if (loadingEl) loadingEl.remove();
+
+    // Set load complete flag to enable real-time clipboard syncing
+    isInitialLoadComplete = true;
+
+    if (!hasItems && listContainer.children.length === 0) {
+      listContainer.innerHTML = `
+        <div class="no-items-message">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="width: 48px; height: 48px; opacity: 0.3; margin-bottom: 8px;">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"/>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+          </svg>
+          <p>No clipboard sync items found</p>
+        </div>
+      `;
+    }
+
+    // Feature: Auto-sync the latest item to local clipboard on startup/reload
+    const history = snapshot.val();
+    if (history && Object.keys(history).length > 0) {
+      const keys = Object.keys(history).sort((a, b) => history[b].timestamp - history[a].timestamp);
+      const latestItem = history[keys[0]];
+      
+      // Copy the absolute latest item to local OS clipboard to ensure we are perfectly in sync on load
+      if (latestItem.text && latestItem.text.startsWith('base64_image:')) {
+        if (localSettings.autoSyncImages) {
+          const rawBase64 = latestItem.text.replace('base64_image:', '').replace(/\s/g, '');
+          window.api.writeImage(rawBase64);
+        }
+      } else if (latestItem.text) {
+        if (localSettings.autoSyncText) {
+          window.api.writeText(latestItem.text);
+        }
+      }
+    }
+
+  }).catch(err => {
+    const loadingEl = document.getElementById('history-loading');
+    if (loadingEl) loadingEl.remove();
+    console.error('Failed to query initial history:', err);
   });
 
   // Listen for deletions or updates (like pin changes)
@@ -659,18 +1161,31 @@ function setupDashboard(user) {
 
   historyListenerRef.on('child_changed', (snapshot) => {
     const item = snapshot.val();
-    cacheItem(snapshot.key, item);
-    const card = document.getElementById('history-item-' + snapshot.key);
-    if (card) {
-      // Update pin style
-      if (item.pinned) {
-        card.classList.add('pinned');
-        card.querySelector('.btn-pin').classList.add('pin-active');
-        // Move pinned card to top of the list container
-        listContainer.insertBefore(card, listContainer.firstChild);
-      } else {
-        card.classList.remove('pinned');
-        card.querySelector('.btn-pin').classList.remove('pin-active');
+    const itemKey = snapshot.key;
+    cacheItem(itemKey, item);
+    
+    // Remove the old card so addHistoryItemToUI can rebuild it and move it to the top
+    const existingCard = document.getElementById('history-item-' + itemKey);
+    if (existingCard) {
+      existingCard.remove();
+    }
+    
+    // Re-render at correct chronological position (usually top)
+    addHistoryItemToUI(itemKey, item);
+
+    // If it was bumped/updated from ANOTHER device, we should copy it to the local clipboard!
+    if (isInitialLoadComplete && item.deviceId !== deviceId) {
+      if (item.text && item.text.startsWith('base64_image:')) {
+        if (localSettings.autoSyncImages) {
+          const rawBase64 = item.text.replace('base64_image:', '').replace(/\s/g, '');
+          window.api.writeImage(rawBase64);
+          showToast('Synced image copied to clipboard', 'success');
+        }
+      } else if (item.text) {
+        if (localSettings.autoSyncText) {
+          window.api.writeText(item.text);
+          showToast('Synced text copied to clipboard', 'success');
+        }
       }
     }
   });
@@ -683,13 +1198,6 @@ function setupDashboard(user) {
     const trimmed = (text || '').trim();
     if (!trimmed) return;
 
-    // Check if we should ignore this copy event (since we triggered it ourselves)
-    if (ignoreNextText === trimmed) {
-      ignoreNextText = null;
-      return;
-    }
-    ignoreNextText = null;
-
     // Check for duplicate text in historyCache. If exists, delete the old duplicate first.
     const duplicateKey = Object.keys(historyCache).find(key => {
       const h = historyCache[key];
@@ -699,6 +1207,7 @@ function setupDashboard(user) {
     const timestamp = Date.now();
     const item = {
       deviceId: deviceId,
+      deviceModel: deviceModel,
       pinned: false,
       text: trimmed,
       timestamp: timestamp
@@ -727,12 +1236,6 @@ function setupDashboard(user) {
   window.api.onImageCopied((base64) => {
     if (!localSettings.autoSyncImages || !db || !currentUid) return;
 
-    // Check if we should ignore this copy event (since we triggered it ourselves)
-    if (ignoreNextImageEvent) {
-      ignoreNextImageEvent = false;
-      return;
-    }
-
     // Check for duplicate image in historyCache using hash comparison (no full base64 in memory)
     const incomingHash = quickHash('base64_image:' + base64);
     const duplicateKey = Object.keys(historyCache).find(key => {
@@ -743,6 +1246,7 @@ function setupDashboard(user) {
     const timestamp = Date.now();
     const item = {
       deviceId: deviceId,
+      deviceModel: deviceModel,
       pinned: false,
       text: 'base64_image:' + base64,
       timestamp: timestamp
@@ -782,6 +1286,9 @@ function cleanupDashboard() {
   if (devicesListenerRef) {
     devicesListenerRef.off();
     devicesListenerRef = null;
+  }
+  if (window.api && window.api.setConnectedStatus) {
+    window.api.setConnectedStatus(false);
   }
 }
 
@@ -918,7 +1425,7 @@ function addHistoryItemToUI(key, item) {
   const listContainer = document.getElementById('history-list');
   const isImage = item.text && item.text.startsWith('base64_image:');
   const cleanText = isImage ? '' : (item.text || '').trim();
-  const rawBase64 = isImage ? item.text.replace('base64_image:', '') : '';
+  const rawBase64 = isImage ? item.text.replace('base64_image:', '').replace(/\s/g, '') : '';
 
   // Skip re-rendering if card already exists in DOM — only update class/pin state
   let card = document.getElementById('history-item-' + key);
@@ -945,7 +1452,7 @@ function addHistoryItemToUI(key, item) {
   card.innerHTML = `
     <div class="item-icon ${isImage ? 'image-preview-container' : ''}">
       ${isImage 
-        ? `<img src="data:image/jpeg;base64,${rawBase64}" alt="thumbnail">`
+        ? `<img src="${getBase64DataUrl(rawBase64)}" alt="thumbnail">`
         : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>`
       }
     </div>
@@ -953,11 +1460,11 @@ function addHistoryItemToUI(key, item) {
       <div class="item-meta">
         <div class="device-info">
           <span class="device-icon">${deviceIconSvg}</span>
-          <span class="device-model">${getDeviceDisplayName(item.deviceId)}</span>
+          <span class="device-model">${item.deviceModel || getDeviceDisplayName(item.deviceId)}</span>
         </div>
         <span class="item-time">${timeStr}</span>
       </div>
-      <div class="item-content ${isImage ? 'content-image' : ''}">${isImage ? `<img src="data:image/jpeg;base64,${rawBase64}" title="Click to copy picture">` : escapeHtml(cleanText)}</div>
+      <div class="item-content ${isImage ? 'content-image' : ''}">${isImage ? `<img src="${getBase64DataUrl(rawBase64)}" title="Click to copy picture">` : escapeHtml(cleanText)}</div>
     </div>
     <div class="item-actions">
       <button class="action-btn btn-pin ${item.pinned ? 'pin-active' : ''}" title="Pin Item">
@@ -988,24 +1495,34 @@ function addHistoryItemToUI(key, item) {
     });
   }
 
+  // Helper to bump item to top of Firebase history when manually copied
+  const bumpToTop = () => {
+    if (!db || !currentUid) return;
+    const now = Date.now();
+    const bumpedItem = { ...item, timestamp: now };
+    db.ref('users/' + currentUid + '/clipboard/history/' + key).remove().then(() => {
+      db.ref('users/' + currentUid + '/clipboard/history/' + now).set(bumpedItem);
+      db.ref('users/' + currentUid + '/clipboard/latest').set(bumpedItem);
+    }).catch(err => console.error('Failed to bump item:', err));
+  };
+
   // Attach button click events
   card.querySelector('.btn-copy').addEventListener('click', () => {
     if (isImage) {
-      ignoreNextImageEvent = true;
       window.api.writeImage(rawBase64);
       showToast('Image copied to clipboard', 'success');
     } else {
-      ignoreNextText = cleanText;
       window.api.writeText(cleanText);
       showToast('Text copied to clipboard', 'success');
     }
+    bumpToTop();
   });
 
   if (isImage) {
     card.querySelector('.item-content img').addEventListener('click', () => {
-      ignoreNextImageEvent = true;
       window.api.writeImage(rawBase64);
       showToast('Image copied to clipboard', 'success');
+      bumpToTop();
     });
   }
 
@@ -1026,18 +1543,32 @@ function addHistoryItemToUI(key, item) {
     }
   });
 
-  // Prepend to top or append below pinned items
-  if (item.pinned) {
-    listContainer.insertBefore(card, listContainer.firstChild);
-  } else {
-    // Put after pinned items, or just at the end of the container
-    const pinnedCards = listContainer.querySelectorAll('.history-card.pinned');
-    if (pinnedCards.length > 0) {
-      const lastPinned = pinnedCards[pinnedCards.length - 1];
-      lastPinned.after(card);
+  // Insert card in the correct chronological position in the list (newest first)
+  card.setAttribute('data-timestamp', item.timestamp || 0);
+  const cards = Array.from(listContainer.querySelectorAll('.history-card'));
+  let insertBeforeEl = null;
+
+  for (const existingCard of cards) {
+    const existingPinned = existingCard.classList.contains('pinned');
+    const existingTimestamp = parseInt(existingCard.getAttribute('data-timestamp') || '0', 10);
+    
+    if (item.pinned) {
+      if (!existingPinned || existingTimestamp < item.timestamp) {
+        insertBeforeEl = existingCard;
+        break;
+      }
     } else {
-      listContainer.insertBefore(card, listContainer.firstChild);
+      if (!existingPinned && existingTimestamp < item.timestamp) {
+        insertBeforeEl = existingCard;
+        break;
+      }
     }
+  }
+
+  if (insertBeforeEl) {
+    listContainer.insertBefore(card, insertBeforeEl);
+  } else {
+    listContainer.appendChild(card);
   }
 
   // Enforce DOM item cap: remove oldest non-pinned cards beyond MAX_HISTORY_ITEMS
@@ -1151,6 +1682,12 @@ document.getElementById('toggle-sync-image').addEventListener('change', (e) => {
   saveLocalSettings();
 });
 
+document.getElementById('select-theme').addEventListener('change', (e) => {
+  localSettings.theme = e.target.value;
+  applyThemeMode(localSettings.theme);
+  saveLocalSettings();
+});
+
 async function saveLocalSettings() {
   const currentConfig = await window.api.readConfig();
   currentConfig.settings = localSettings;
@@ -1172,6 +1709,23 @@ document.getElementById('btn-clear-history').addEventListener('click', () => {
 // Run Setup on load
 window.addEventListener('DOMContentLoaded', () => {
   initApp();
+
+  // Load and apply sidebar collapsed state on load
+  const isCollapsed = localStorage.getItem('sync_clipboard_sidebar_collapsed') === 'true';
+  const sidebar = document.querySelector('.sidebar');
+  if (isCollapsed && sidebar) {
+    sidebar.classList.add('collapsed');
+  }
+  
+  // Sidebar toggle event listener
+  const btnToggleSidebar = document.getElementById('btn-toggle-sidebar');
+  if (btnToggleSidebar && sidebar) {
+    btnToggleSidebar.addEventListener('click', () => {
+      sidebar.classList.toggle('collapsed');
+      const collapsed = sidebar.classList.contains('collapsed');
+      localStorage.setItem('sync_clipboard_sidebar_collapsed', collapsed ? 'true' : 'false');
+    });
+  }
 
   // Auto-hide scrollbar: show thumb on scroll, hide after 1s of inactivity
   const scrollTimers = new WeakMap();
@@ -1198,11 +1752,48 @@ window.addEventListener('DOMContentLoaded', () => {
   document.getElementById('nav-tab-devices').addEventListener('click', () => switchDashboardTab('devices'));
   document.getElementById('nav-tab-settings').addEventListener('click', () => switchDashboardTab('settings'));
 
+  // Reconnect button handler
+  document.getElementById('btn-reconnect').addEventListener('click', (e) => {
+    e.stopPropagation();
+    window.location.reload();
+  });
+
+  // Tray menu reconnect listener
+  window.api.onReconnectTriggered(() => {
+    if (db) {
+      console.log('Reconnect triggered from system tray.');
+      db.goOnline();
+      showToast('Attempting to reconnect...', 'info');
+    }
+  });
+
   document.getElementById('config-tab-paste').addEventListener('click', () => switchConfigMode('paste'));
   document.getElementById('config-tab-manual').addEventListener('click', () => switchConfigMode('manual'));
 
   document.getElementById('auth-tab-login').addEventListener('click', () => switchAuthTab('login'));
   document.getElementById('auth-tab-register').addEventListener('click', () => switchAuthTab('register'));
+
+  const linkForgot = document.getElementById('link-forgot-password');
+  if (linkForgot) {
+    linkForgot.addEventListener('click', (e) => {
+      e.preventDefault();
+      const loginEmail = document.getElementById('login-email').value.trim();
+      if (loginEmail) {
+        document.getElementById('forgot-email').value = loginEmail;
+      }
+      const banner = document.getElementById('forgot-success-banner');
+      if (banner) banner.style.display = 'none';
+      switchAuthTab('forgot');
+    });
+  }
+
+  const linkBackLogin = document.getElementById('link-back-to-login');
+  if (linkBackLogin) {
+    linkBackLogin.addEventListener('click', (e) => {
+      e.preventDefault();
+      switchAuthTab('login');
+    });
+  }
 
   // Preset Avatar Creator event listeners
   const presetCircles = document.querySelectorAll('.preset-circle');
