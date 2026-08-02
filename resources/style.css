@@ -372,6 +372,15 @@ body.light-mode .btn-clear-search:hover {
   box-shadow: 0 0 12px var(--danger-glow);
 }
 
+.btn-sm {
+  width: auto !important;
+  padding: 8px 14px !important;
+  font-size: 12.5px !important;
+  border-radius: 8px !important;
+  height: 36px;
+  white-space: nowrap;
+}
+
 /* Configuration Screen tabs */
 .tabs-config {
   display: flex;

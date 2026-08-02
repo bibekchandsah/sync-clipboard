@@ -68,12 +68,14 @@ function quickHash(str) {
 // For images: replace the huge base64 text with a short hash
 function cacheItem(key, item) {
   if (item.text && item.text.startsWith('base64_image:')) {
+    const rawBase64 = item.text.replace('base64_image:', '').replace(/\s/g, '');
     historyCache[key] = {
       deviceId: item.deviceId,
       pinned: item.pinned,
       timestamp: item.timestamp,
       isImage: true,
-      imgHash: quickHash(item.text)
+      imgHash: quickHash(item.text),
+      imgData: rawBase64
     };
   } else {
     historyCache[key] = {
@@ -1669,6 +1671,38 @@ function formatLastActive(timestamp) {
   return `${month} ${date} ${hour}:${min}`;
 }
 
+// Format date and time display for clipboard history cards
+function formatHistoryTimestamp(timestamp) {
+  if (!timestamp) return '';
+  let ts = typeof timestamp === 'string' ? parseInt(timestamp, 10) : timestamp;
+  if (ts < 10000000000) ts = ts * 1000;
+
+  const dateObj = new Date(ts);
+  const now = new Date();
+
+  const isToday = dateObj.toDateString() === now.toDateString();
+
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = dateObj.toDateString() === yesterday.toDateString();
+
+  const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+
+  if (isToday) {
+    return `Today, ${timeStr}`;
+  } else if (isYesterday) {
+    return `Yesterday, ${timeStr}`;
+  } else {
+    const isSameYear = dateObj.getFullYear() === now.getFullYear();
+    const dateStr = dateObj.toLocaleDateString([], { 
+      month: 'short', 
+      day: 'numeric',
+      ...(isSameYear ? {} : { year: 'numeric' })
+    });
+    return `${dateStr}, ${timeStr}`;
+  }
+}
+
 // Render the list of connected/linked devices in the Linked Devices Tab
 function renderDevicesList() {
   const devicesListContainer = document.getElementById('devices-list');
@@ -1776,8 +1810,7 @@ function addHistoryItemToUI(key, item) {
   card.setAttribute('data-device-id', item.deviceId || '');
 
   // Formatting date/time display
-  const dateObj = new Date(item.timestamp);
-  const timeStr = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const timeStr = formatHistoryTimestamp(item.timestamp);
 
   // Select appropriate device platform icon
   const isDesktop = item.deviceId && item.deviceId.startsWith('desktop-');
@@ -2031,6 +2064,257 @@ async function saveLocalSettings() {
   window.api.updateTray();
 }
 
+// DATA EXPORT UTILITY FUNCTIONS (CSV / EXCEL)
+function downloadFile(filename, content, mimeType) {
+  try {
+    const blob = new Blob([content], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Successfully exported ${filename} ✓`, 'success');
+  } catch (err) {
+    console.error('Export download failed:', err);
+    showToast('Failed to download file: ' + err.message, 'error');
+  }
+}
+
+function exportToCSV(filename, headers, rows) {
+  const escapeCSVCell = (cell) => {
+    if (cell === null || cell === undefined) return '""';
+    if (typeof cell === 'object' && cell !== null && cell.type === 'image') {
+      const str = String(cell.url || cell.fallback || '');
+      return '"' + str.replace(/"/g, '""') + '"';
+    }
+    const str = String(cell);
+    return '"' + str.replace(/"/g, '""') + '"';
+  };
+  
+  const headerLine = headers.map(escapeCSVCell).join(',');
+  const rowLines = rows.map(row => row.map(escapeCSVCell).join(','));
+  const csvContent = '\uFEFF' + [headerLine, ...rowLines].join('\r\n');
+  downloadFile(filename, csvContent, 'text/csv;charset=utf-8;');
+}
+
+function exportToExcel(filename, sheetName, headers, rows) {
+  const boundary = '----=_NextPart_Excel_MHTML_B64_Image_Separator';
+  const mimeImages = [];
+
+  let tableHtml = '<table border="1" style="border-collapse:collapse; font-family: Calibri, sans-serif; font-size: 11pt;">';
+  tableHtml += '<thead><tr style="background-color: #3b82f6; color: #ffffff; font-weight: bold; height: 26px;">';
+  headers.forEach(h => {
+    tableHtml += `<th style="padding: 6px 10px; border: 1px solid #1e40af;">${escapeHtml(String(h))}</th>`;
+  });
+  tableHtml += '</tr></thead>';
+  
+  tableHtml += '<tbody>';
+  rows.forEach((row, idx) => {
+    const bgStyle = idx % 2 === 0 ? 'background-color: #ffffff;' : 'background-color: #f8fafc;';
+    tableHtml += `<tr style="${bgStyle}">`;
+    row.forEach((cell, cellIdx) => {
+      if (cell && typeof cell === 'object' && cell.type === 'image') {
+        const altText = escapeHtml(cell.fallback || '[Image Item]');
+        let mimeType = 'image/png';
+        let base64Data = '';
+        
+        const dataUrlMatch = (cell.url || '').match(/^data:(image\/[^;]+);base64,(.+)$/i);
+        if (dataUrlMatch) {
+          mimeType = dataUrlMatch[1];
+          base64Data = dataUrlMatch[2];
+        } else if (cell.url && !cell.url.startsWith('data:') && !cell.url.startsWith('http') && !cell.url.startsWith('[')) {
+          base64Data = cell.url.replace(/\s/g, '');
+        }
+
+        if (base64Data) {
+          const ext = mimeType.split('/')[1] || 'png';
+          const imgLocation = `file:///C:/excel_export/img_${idx}_${cellIdx}_${mimeImages.length}.${ext}`;
+          mimeImages.push({
+            location: imgLocation,
+            mimeType: mimeType,
+            base64: base64Data
+          });
+          
+          tableHtml += `<td style="padding: 10px; border: 1px solid #cbd5e1; text-align: center; vertical-align: middle; height: 150px; width: 220px;">
+            <img src="${imgLocation}" width="200" height="135" style="width: 200px; height: 135px;" alt="${altText}" />
+          </td>`;
+        } else {
+          tableHtml += `<td style="padding: 6px 10px; border: 1px solid #cbd5e1; vertical-align: top; mso-number-format: '\\@';">${escapeHtml(String(cell.url || altText))}</td>`;
+        }
+      } else {
+        const cellStr = cell === null || cell === undefined ? '' : String(cell);
+        let formattedCell = escapeHtml(cellStr).replace(/\r\n|\r|\n/g, '<br/>');
+        tableHtml += `<td style="padding: 6px 10px; border: 1px solid #cbd5e1; vertical-align: top; mso-number-format: '\\@';">${formattedCell}</td>`;
+      }
+    });
+    tableHtml += '</tr>';
+  });
+  tableHtml += '</tbody></table>';
+
+  const htmlPart = `
+    <html xmlns:o="urn:schemas-microsoft-com:office:office" 
+          xmlns:x="urn:schemas-microsoft-com:office:excel" 
+          xmlns="http://www.w3.org/TR/REC-html40">
+      <head>
+        <meta http-equiv="content-type" content="text/html; charset=utf-8">
+        <!--[if gte mso 9]>
+        <xml>
+          <x:ExcelWorkbook>
+            <x:ExcelWorksheets>
+              <x:ExcelWorksheet>
+                <x:Name>${escapeHtml(sheetName)}</x:Name>
+                <x:WorksheetOptions>
+                  <x:DisplayGridlines/>
+                </x:WorksheetOptions>
+              </x:ExcelWorksheet>
+            </x:ExcelWorksheets>
+          </x:ExcelWorkbook>
+        </xml>
+        <![endif]-->
+      </head>
+      <body>
+        ${tableHtml}
+      </body>
+    </html>
+  `.trim();
+
+  let mhtml = `MIME-Version: 1.0\r\n`;
+  mhtml += `Content-Type: multipart/related; boundary="${boundary}"\r\n\r\n`;
+  
+  mhtml += `--${boundary}\r\n`;
+  mhtml += `Content-Type: text/html; charset="utf-8"\r\n`;
+  mhtml += `Content-Location: file:///C:/excel_export/workbook.html\r\n\r\n`;
+  mhtml += `${htmlPart}\r\n\r\n`;
+
+  mimeImages.forEach(img => {
+    mhtml += `--${boundary}\r\n`;
+    mhtml += `Content-Type: ${img.mimeType}\r\n`;
+    mhtml += `Content-Transfer-Encoding: base64\r\n`;
+    mhtml += `Content-Location: ${img.location}\r\n\r\n`;
+    const formattedBase64 = img.base64.replace(/(.{76})/g, '$1\r\n').trim();
+    mhtml += `${formattedBase64}\r\n\r\n`;
+  });
+
+  mhtml += `--${boundary}--\r\n`;
+
+  downloadFile(filename, '\uFEFF' + mhtml, 'application/vnd.ms-excel;charset=utf-8;');
+}
+
+function exportClipboardHistory(format) {
+  const keys = Object.keys(historyCache);
+  if (keys.length === 0) {
+    showToast('No clipboard history records available to export', 'error');
+    return;
+  }
+
+  const items = keys.map(id => ({ id, ...historyCache[id] }));
+  items.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+
+  const headers = ['Date & Time', 'Timestamp (ms)', 'Type', 'Device Name', 'Device ID', 'Pinned', 'Content'];
+  const rows = items.map(item => {
+    let timeStr = 'N/A';
+    if (item.timestamp) {
+      timeStr = new Date(item.timestamp).toLocaleString();
+    }
+    const typeStr = item.isImage ? 'Image' : 'Text';
+    const devName = item.deviceModel || (typeof getDeviceDisplayName === 'function' ? getDeviceDisplayName(item.deviceId) : item.deviceId) || 'Unknown Device';
+    const devId = item.deviceId || '';
+    const pinnedStr = item.pinned ? 'Yes' : 'No';
+    let contentCell = '';
+    if (item.isImage) {
+      let dataUrl = '';
+      const imgEl = document.querySelector(`#history-item-${item.id} .content-image img`) || document.querySelector(`#history-item-${item.id} img`);
+      if (imgEl && imgEl.src) {
+        dataUrl = imgEl.src;
+      } else if (item.imgData) {
+        dataUrl = typeof getBase64DataUrl === 'function' ? getBase64DataUrl(item.imgData) : `data:image/png;base64,${item.imgData}`;
+      } else {
+        dataUrl = `[Image Unavailable - Hash: ${item.imgHash || 'N/A'}]`;
+      }
+
+      if (format === 'csv') {
+        contentCell = dataUrl;
+      } else {
+        contentCell = {
+          type: 'image',
+          url: dataUrl,
+          fallback: `[Image - Hash: ${item.imgHash || 'N/A'}]`
+        };
+      }
+    } else {
+      contentCell = (item.text || '').trim();
+    }
+
+    return [timeStr, item.timestamp || '', typeStr, devName, devId, pinnedStr, contentCell];
+  });
+
+  const dateTag = new Date().toISOString().slice(0, 10);
+  if (format === 'csv') {
+    exportToCSV(`clipboard_sync_history_${dateTag}.csv`, headers, rows);
+  } else {
+    exportToExcel(`clipboard_sync_history_${dateTag}.xls`, 'Clipboard History', headers, rows);
+  }
+}
+
+function exportKeylogs(format) {
+  const logIds = Object.keys(keylogsCache);
+  if (logIds.length === 0) {
+    showToast('No keylog records available to export for this selection', 'error');
+    return;
+  }
+
+  const appFilterVal = (document.getElementById('keylog-app-filter')?.value || '').toLowerCase().trim();
+  const searchVal = (document.getElementById('keylog-search-input')?.value || '').toLowerCase().trim();
+
+  const items = logIds.map(id => ({ id, ...keylogsCache[id] }));
+  items.sort((a, b) => (b.timestamp || b.id || 0) - (a.timestamp || a.id || 0));
+
+  const filteredItems = items.filter(log => {
+    const appStr = String(log.app || '').toLowerCase();
+    const textStr = String(log.text || '').toLowerCase();
+    if (appFilterVal && !appStr.includes(appFilterVal)) return false;
+    if (searchVal && !textStr.includes(searchVal)) return false;
+    return true;
+  });
+
+  if (filteredItems.length === 0) {
+    showToast('No keylogs match your current filter selection to export', 'error');
+    return;
+  }
+
+  const headers = ['Date & Time', 'Timestamp (ms)', 'Application Name', 'Package Name', 'Device Name', 'Device ID', 'Captured Keystrokes'];
+  const rows = filteredItems.map(log => {
+    let ts = log.timestamp || log.id;
+    if (typeof ts === 'string') ts = parseInt(ts, 10) || Date.now();
+    if (ts < 10000000000) ts = ts * 1000;
+    
+    const dateObj = new Date(ts);
+    const timeFormatted = dateObj.toLocaleString();
+    
+    const appInfo = typeof getAppDetails === 'function' ? getAppDetails(log.app) : null;
+    const appName = appInfo && appInfo.name ? appInfo.name : (log.app || 'Unknown App');
+    const appPackage = log.app || 'unknown';
+    
+    const devInfo = typeof getDeviceInfo === 'function' ? getDeviceInfo(log.deviceID) : null;
+    const devName = devInfo && devInfo.name ? devInfo.name : (log.deviceID || 'Unknown Device');
+    const devId = log.deviceID || '';
+    
+    const keystrokes = log.text || '';
+
+    return [timeFormatted, ts, appName, appPackage, devName, devId, keystrokes];
+  });
+
+  const dateTag = (selectedKeylogDate || new Date().toISOString().slice(0, 10));
+  if (format === 'csv') {
+    exportToCSV(`keylog_monitor_${dateTag}.csv`, headers, rows);
+  } else {
+    exportToExcel(`keylog_monitor_${dateTag}.xls`, 'Keylogs', headers, rows);
+  }
+}
+
 // Clear history view locally (disconnect listeners and empty container)
 document.getElementById('btn-clear-history').addEventListener('click', () => {
   const listContainer = document.getElementById('history-list');
@@ -2123,6 +2407,26 @@ window.addEventListener('DOMContentLoaded', () => {
         showToast('Keylogs refreshed ✓', 'info');
       }
     });
+  }
+
+  const btnExportSyncCsv = document.getElementById('btn-export-sync-csv');
+  if (btnExportSyncCsv) {
+    btnExportSyncCsv.addEventListener('click', () => exportClipboardHistory('csv'));
+  }
+
+  const btnExportSyncExcel = document.getElementById('btn-export-sync-excel');
+  if (btnExportSyncExcel) {
+    btnExportSyncExcel.addEventListener('click', () => exportClipboardHistory('excel'));
+  }
+
+  const btnExportKeylogsCsv = document.getElementById('btn-export-keylogs-csv');
+  if (btnExportKeylogsCsv) {
+    btnExportKeylogsCsv.addEventListener('click', () => exportKeylogs('csv'));
+  }
+
+  const btnExportKeylogsExcel = document.getElementById('btn-export-keylogs-excel');
+  if (btnExportKeylogsExcel) {
+    btnExportKeylogsExcel.addEventListener('click', () => exportKeylogs('excel'));
   }
 
   // Reconnect button handler
